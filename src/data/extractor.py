@@ -156,6 +156,126 @@ def extract_landmarks_from_video(
 
     return df
 
+
+def _interpolate_missing_coords(df: pd.DataFrame) -> pd.DataFrame:
+    """Linearly interpolates x/y/z coordinate columns across frames with no detected pose."""
+    if df.empty:
+        return df
+    coord_cols = [c for c in df.columns if c.endswith(("_x", "_y", "_z"))]
+    vis_cols = [c for c in df.columns if c.endswith("_visibility")]
+    if vis_cols:
+        no_pose = df[vis_cols].mean(axis=1) <= 0.0
+        if no_pose.any() and (~no_pose).any():
+            df.loc[no_pose, coord_cols] = float("nan")
+            df[coord_cols] = (
+                df[coord_cols]
+                .interpolate(method="linear", limit_direction="both")
+                .fillna(0.0)
+            )
+    return df
+
+
+def extract_both_landmarks_from_video(
+    video_path: str,
+    model_complexity: int = 2,
+    min_detection_confidence: float = 0.5,
+    min_tracking_confidence: float = 0.5,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Extracts BOTH image and world 3D landmarks in a SINGLE MediaPipe pass.
+
+    Frames with no detected pose have their x/y/z coordinates linearly interpolated
+    from neighboring detected frames.
+    Returns:
+        (df_img, df_world)
+    """
+    import cv2
+    import mediapipe as mp
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        raise IOError(f"Cannot open video file: {video_path}")
+
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    frame_idx = 0
+    img_records = []
+    world_records = []
+
+    use_tasks_api = False
+    try:
+        from mediapipe.tasks import python
+        from mediapipe.tasks.python import vision
+        use_tasks_api = True
+    except (ImportError, AttributeError):
+        use_tasks_api = False
+
+    def _lm_list_to_row(f_idx: int, lm_list) -> list:
+        row = [f_idx]
+        if lm_list is not None:
+            for lm in lm_list:
+                vis = getattr(lm, "visibility", 1.0)
+                vis = 1.0 if vis is None else float(vis)
+                row.extend([float(lm.x), float(lm.y), float(lm.z), vis])
+        else:
+            row.extend([0.0] * (len(RAW_POINTS_33) * 4))
+        return row
+
+    if use_tasks_api and not hasattr(mp, "solutions"):
+        model_path = _ensure_task_model(model_complexity=model_complexity)
+        base_options = python.BaseOptions(model_asset_path=model_path)
+        options = vision.PoseLandmarkerOptions(
+            base_options=base_options,
+            output_segmentation_masks=False,
+            min_pose_detection_confidence=min_detection_confidence,
+            min_tracking_confidence=min_tracking_confidence,
+            running_mode=vision.RunningMode.VIDEO,
+        )
+        detector = vision.PoseLandmarker.create_from_options(options)
+        while cap.isOpened():
+            success, frame = cap.read()
+            if not success:
+                break
+            frame_idx += 1
+            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
+            ts_ms = int(frame_idx * 1000.0 / fps)
+            result = detector.detect_for_video(mp_image, ts_ms)
+
+            img_lm = result.pose_landmarks[0] if (result.pose_landmarks and len(result.pose_landmarks) > 0) else None
+            wld_lm = result.pose_world_landmarks[0] if (result.pose_world_landmarks and len(result.pose_world_landmarks) > 0) else None
+            img_records.append(_lm_list_to_row(frame_idx, img_lm))
+            world_records.append(_lm_list_to_row(frame_idx, wld_lm))
+        detector.close()
+    else:
+        mp_pose = mp.solutions.pose
+        pose = mp_pose.Pose(
+            static_image_mode=False,
+            model_complexity=model_complexity,
+            min_detection_confidence=min_detection_confidence,
+            min_tracking_confidence=min_tracking_confidence,
+        )
+        while cap.isOpened():
+            success, frame = cap.read()
+            if not success:
+                break
+            frame_idx += 1
+            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            result = pose.process(frame_rgb)
+            img_lm = result.pose_landmarks.landmark if (result.pose_landmarks and result.pose_landmarks.landmark) else None
+            wld_lm = result.pose_world_landmarks.landmark if (result.pose_world_landmarks and result.pose_world_landmarks.landmark) else None
+            img_records.append(_lm_list_to_row(frame_idx, img_lm))
+            world_records.append(_lm_list_to_row(frame_idx, wld_lm))
+        pose.close()
+
+    cap.release()
+
+    col_names = ["Frame"]
+    for pt in RAW_POINTS_33:
+        col_names.extend([f"{pt}_x", f"{pt}_y", f"{pt}_z", f"{pt}_visibility"])
+
+    df_img = _interpolate_missing_coords(pd.DataFrame(img_records, columns=col_names))
+    df_world = _interpolate_missing_coords(pd.DataFrame(world_records, columns=col_names))
+    return df_img, df_world
+
 def batch_extract_landmarks(
     video_paths: List[str],
     output_dir: str,
