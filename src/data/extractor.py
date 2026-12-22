@@ -157,21 +157,46 @@ def extract_landmarks_from_video(
     return df
 
 
-def _interpolate_missing_coords(df: pd.DataFrame) -> pd.DataFrame:
-    """Linearly interpolates x/y/z coordinate columns across frames with no detected pose."""
+def _interpolate_missing_coords(df: pd.DataFrame, max_gap_frames: Optional[int] = None) -> pd.DataFrame:
+    """Linearly interpolates x/y/z coordinate columns across short missed-pose gaps.
+
+    Gaps longer than ``max_gap_frames`` are left as zeros instead of fabricating motion.
+    """
     if df.empty:
         return df
+    import numpy as np
     coord_cols = [c for c in df.columns if c.endswith(("_x", "_y", "_z"))]
     vis_cols = [c for c in df.columns if c.endswith("_visibility")]
-    if vis_cols:
-        no_pose = df[vis_cols].mean(axis=1) <= 0.0
-        if no_pose.any() and (~no_pose).any():
-            df.loc[no_pose, coord_cols] = float("nan")
-            df[coord_cols] = (
-                df[coord_cols]
-                .interpolate(method="linear", limit_direction="both")
-                .fillna(0.0)
-            )
+    if not vis_cols:
+        return df
+    no_pose = (df[vis_cols].mean(axis=1) <= 0.0).to_numpy()
+    if not (no_pose.any() and (~no_pose).any()):
+        return df
+
+    # Identify contiguous missed-pose runs and only interpolate runs <= max_gap_frames
+    fill_mask = np.zeros(len(df), dtype=bool)
+    i = 0
+    n = len(no_pose)
+    while i < n:
+        if no_pose[i]:
+            j = i
+            while j < n and no_pose[j]:
+                j += 1
+            run_len = j - i
+            if max_gap_frames is None or run_len <= max_gap_frames:
+                fill_mask[i:j] = True
+            i = j
+        else:
+            i += 1
+
+    if fill_mask.any():
+        df.loc[fill_mask, coord_cols] = float("nan")
+        df[coord_cols] = df[coord_cols].interpolate(method="linear", limit_direction="both")
+        # Ensure long gaps stay 0.0
+        long_gap = no_pose & (~fill_mask)
+        if long_gap.any():
+            df.loc[long_gap, coord_cols] = 0.0
+        df[coord_cols] = df[coord_cols].fillna(0.0)
     return df
 
 
@@ -272,8 +297,10 @@ def extract_both_landmarks_from_video(
     for pt in RAW_POINTS_33:
         col_names.extend([f"{pt}_x", f"{pt}_y", f"{pt}_z", f"{pt}_visibility"])
 
-    df_img = _interpolate_missing_coords(pd.DataFrame(img_records, columns=col_names))
-    df_world = _interpolate_missing_coords(pd.DataFrame(world_records, columns=col_names))
+    import numpy as np
+    max_gap_frames = max(1, int(round(0.5 * fps)))
+    df_img = _interpolate_missing_coords(pd.DataFrame(img_records, columns=col_names), max_gap_frames=max_gap_frames)
+    df_world = _interpolate_missing_coords(pd.DataFrame(world_records, columns=col_names), max_gap_frames=max_gap_frames)
     return df_img, df_world
 
 def batch_extract_landmarks(

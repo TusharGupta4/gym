@@ -32,7 +32,7 @@ if str(POSEFIT_INFERENCE_DIR) not in sys.path:
     sys.path.insert(0, str(POSEFIT_INFERENCE_DIR))
 
 from src.constants import ACTIONS, NUM_CLASSES, POSE_CONNECTIONS_33, RAW_POINTS_33
-from src.data.extractor import extract_landmarks_from_video
+from src.data.extractor import extract_both_landmarks_from_video
 from src.data.features import extract_features_by_method
 from src.models.transformer import TransformerModel
 
@@ -67,8 +67,9 @@ CHECKPOINT_PATH = PROJECT_ROOT / "checkpoints" / "best_aug_skelgym.pt"
 FEATURE_METHOD = "mix_v2"
 SEQ_LEN = 32
 DEFAULT_STRIDE = 8  # Smaller stride = sharper exercise-switch timing
-SMOOTH_WINDOW = 5   # Majority vote over recent windows to avoid flicker
+SMOOTH_WINDOW = 9   # Centered probability averaging window (stride 8)
 DEFAULT_CONF_THRESHOLD = 0.50
+MIN_SEGMENT_SEC = 3.0
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 _MODEL = None
@@ -168,30 +169,89 @@ def df_row_to_landmarks_px(row: pd.Series, width: int, height: int) -> List[List
     return landmarks
 
 
-def smooth_predictions(
-    window_labels: List[str],
-    window_confs: Optional[List[float]] = None,
+def smooth_probabilities_centered(
+    probs: np.ndarray,
     k: int = SMOOTH_WINDOW,
-    conf_threshold: float = 0.0,
-) -> List[str]:
-    """Applies confidence gating + causal majority-vote smoothing over the last k windows."""
-    gated: List[str] = []
-    last_valid = "uncertain"
-    for i, lbl in enumerate(window_labels):
-        conf = window_confs[i] if window_confs is not None else 1.0
-        if conf >= conf_threshold:
-            last_valid = lbl
-            gated.append(lbl)
-        else:
-            # Hold previous confident label instead of switching to a wild guess
-            gated.append(last_valid)
+    conf_threshold: float = DEFAULT_CONF_THRESHOLD,
+) -> Tuple[List[str], List[float]]:
+    """Averages window probabilities with a centered window of k, then takes argmax.
 
-    smoothed = []
-    for i in range(len(gated)):
-        start = max(0, i - k + 1)
-        counts = Counter(gated[start : i + 1])
-        smoothed.append(counts.most_common(1)[0][0])
-    return smoothed
+    If max prob < conf_threshold, label is "Uncertain" with that same max probability.
+    """
+    n = len(probs)
+    half = k // 2
+    labels: List[str] = []
+    confs: List[float] = []
+    for i in range(n):
+        lo = max(0, i - half)
+        hi = min(n, i + half + 1)
+        avg_p = probs[lo:hi].mean(axis=0)
+        best_idx = int(np.argmax(avg_p))
+        best_prob = float(avg_p[best_idx])
+        if best_prob < conf_threshold:
+            labels.append("Uncertain")
+        else:
+            labels.append(ACTIONS[best_idx])
+        confs.append(best_prob)
+    return labels, confs
+
+
+def merge_short_segments(
+    frame_labels: List[str],
+    fps: float,
+    min_sec: float = MIN_SEGMENT_SEC,
+) -> List[str]:
+    """Merges contiguous label segments shorter than min_sec into a neighbor."""
+    n = len(frame_labels)
+    if n == 0 or fps <= 0:
+        return frame_labels
+    min_frames = int(round(min_sec * fps))
+    if min_frames <= 1:
+        return frame_labels
+
+    # Build list of [label, start, end)
+    segs: List[List] = []
+    start = 0
+    for i in range(1, n):
+        if frame_labels[i] != frame_labels[start]:
+            segs.append([frame_labels[start], start, i])
+            start = i
+    segs.append([frame_labels[start], start, n])
+
+    changed = True
+    while changed and len(segs) > 1:
+        changed = False
+        for idx, (lbl, s, e) in enumerate(segs):
+            if (e - s) < min_frames:
+                # Merge into the longer neighbor (preferring next if first, prev if last)
+                if idx == 0:
+                    segs[1][1] = s
+                elif idx == len(segs) - 1:
+                    segs[idx - 1][2] = e
+                else:
+                    prev_len = segs[idx - 1][2] - segs[idx - 1][1]
+                    next_len = segs[idx + 1][2] - segs[idx + 1][1]
+                    if prev_len >= next_len:
+                        segs[idx - 1][2] = e
+                    else:
+                        segs[idx + 1][1] = s
+                segs.pop(idx)
+                # Coalesce adjacent identical labels
+                merged: List[List] = []
+                for seg in segs:
+                    if merged and merged[-1][0] == seg[0]:
+                        merged[-1][2] = seg[2]
+                    else:
+                        merged.append(seg)
+                segs = merged
+                changed = True
+                break
+
+    out = list(frame_labels)
+    for lbl, s, e in segs:
+        for i in range(s, e):
+            out[i] = lbl
+    return out
 
 
 def build_frame_predictions(
@@ -360,14 +420,15 @@ def predict_video(
     conf_threshold = float(conf_threshold_pct) / 100.0
     model, feat_dim = load_model()
 
-    # 1. Extract image landmarks (for skeleton overlay & RepCounter)
-    df_img = extract_landmarks_from_video(video_path, model_complexity=complexity, world_landmarks=False)
+    # 1. Extract BOTH image and world landmarks in a single MediaPipe pass
+    df_img, df_world = extract_both_landmarks_from_video(video_path, model_complexity=complexity)
     total_frames = len(df_img)
     if total_frames == 0:
         return None, "Could not read any frames from the video.", {}, [], "0 frames read."
 
-    # Also extract metric 3D world landmarks for SkelGym-Aug (mix_v2)
-    df_world = extract_landmarks_from_video(video_path, model_complexity=complexity, world_landmarks=True)
+    cap_tmp = cv2.VideoCapture(video_path)
+    fps = cap_tmp.get(cv2.CAP_PROP_FPS) or 30.0
+    cap_tmp.release()
 
     vis_cols = [c for c in df_img.columns if c.endswith("_visibility")]
     detected_frames = int((df_img[vis_cols].mean(axis=1) > 0.05).sum()) if vis_cols else total_frames
@@ -393,11 +454,12 @@ def predict_video(
     with torch.no_grad():
         probs = torch.softmax(model(torch.from_numpy(windows).to(DEVICE)), dim=-1).cpu().numpy()
 
-    win_top_idx = probs.argmax(axis=1)
-    win_labels = [ACTIONS[int(i)] for i in win_top_idx]
-    win_confs = [float(probs[r, int(i)]) for r, i in enumerate(win_top_idx)]
-    smoothed = smooth_predictions(win_labels, win_confs, k=SMOOTH_WINDOW, conf_threshold=conf_threshold)
-    frame_labels, frame_confs = build_frame_predictions(total_frames, spans, smoothed, win_confs)
+    # Centered probability average (window=9) -> argmax -> Uncertain if < threshold -> merge < 3 s
+    win_labels, win_confs = smooth_probabilities_centered(
+        probs, k=SMOOTH_WINDOW, conf_threshold=conf_threshold
+    )
+    frame_labels, frame_confs = build_frame_predictions(total_frames, spans, win_labels, win_confs)
+    frame_labels = merge_short_segments(frame_labels, fps=fps, min_sec=MIN_SEGMENT_SEC)
 
     # 4. Render annotated video + count reps & build timeline
     out_video, timeline_rows, total_reps, feedback_tips = render_annotated_video(
