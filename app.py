@@ -8,12 +8,9 @@ Upload any workout video to:
   3. Watch the annotated output video with live Exercise / Reps / Stage overlay.
 """
 
-import importlib.util
 import math
 import sys
 import tempfile
-import types
-from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -24,44 +21,15 @@ import pandas as pd
 import torch
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-POSEFIT_INFERENCE_DIR = PROJECT_ROOT.parent / "PoseFit" / "inference"
 
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-if str(POSEFIT_INFERENCE_DIR) not in sys.path:
-    sys.path.insert(0, str(POSEFIT_INFERENCE_DIR))
 
+from rep_engine import count_segment_reps
 from src.constants import ACTIONS, NUM_CLASSES, POSE_CONNECTIONS_33, RAW_POINTS_33
 from src.data.extractor import extract_both_landmarks_from_video
 from src.data.features import extract_features_by_method
 from src.models.transformer import TransformerModel
-
-def _load_posefit_rep_counter():
-    """Loads PoseFit's RepCounter without colliding with this app.py module name."""
-    services_dir = POSEFIT_INFERENCE_DIR / "app" / "services"
-    # Create temporary namespace package for relative import `.classifier`
-    pkg_name = "_posefit_services"
-    if pkg_name not in sys.modules:
-        pkg = types.ModuleType(pkg_name)
-        pkg.__path__ = [str(services_dir)]
-        sys.modules[pkg_name] = pkg
-
-    # Load classifier.py first (for normalize_exercise_label)
-    clf_spec = importlib.util.spec_from_file_location(f"{pkg_name}.classifier", services_dir / "classifier.py")
-    clf_mod = importlib.util.module_from_spec(clf_spec)
-    sys.modules[f"{pkg_name}.classifier"] = clf_mod
-    clf_spec.loader.exec_module(clf_mod)
-
-    # Load rep_counter.py
-    rc_spec = importlib.util.spec_from_file_location(f"{pkg_name}.rep_counter", services_dir / "rep_counter.py")
-    rc_mod = importlib.util.module_from_spec(rc_spec)
-    sys.modules[f"{pkg_name}.rep_counter"] = rc_mod
-    rc_spec.loader.exec_module(rc_mod)
-    return rc_mod.RepCounter
-
-
-# Reuse PoseFit's RepCounter (all 22 exercises supported!)
-RepCounter = _load_posefit_rep_counter()
 
 CHECKPOINT_PATH = PROJECT_ROOT / "checkpoints" / "best_aug_skelgym.pt"
 FEATURE_METHOD = "mix_v2"
@@ -286,20 +254,66 @@ def build_frame_predictions(
 
 def render_annotated_video(
     input_path: str,
-    df: pd.DataFrame,
+    df_img: pd.DataFrame,
+    df_world: pd.DataFrame,
     frame_labels: List[str],
     frame_confs: List[float],
 ) -> Tuple[str, List[List], int, List[str]]:
-    """Renders annotated video with live exercise name, confidence, rep count & feedback.
-
-    Returns:
-        (output_video_path, timeline_rows, total_reps_all, sample_feedback_tips)
-    """
+    """Counts reps per segment with rep_engine.py, then renders the annotated video."""
     cap = cv2.VideoCapture(input_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 640
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
 
+    # 1. Build contiguous segments and run rep_engine per segment
+    n_frames = len(df_img)
+    segs: List[Tuple[str, int, int]] = []
+    if n_frames > 0:
+        s = 0
+        for i in range(1, n_frames):
+            if frame_labels[i] != frame_labels[s]:
+                segs.append((frame_labels[s], s, i))
+                s = i
+        segs.append((frame_labels[s], s, n_frames))
+
+    frame_reps = [0] * n_frames
+    frame_hold = [0.0] * n_frames
+    timeline_segments: List[List] = []
+    total_reps_all = 0
+    seen_feedback: List[str] = []
+
+    for lbl, s, e in segs:
+        res = count_segment_reps(df_world.iloc[s:e], lbl, fps=fps)
+        seg_reps = int(res["reps"])
+        hold_s = float(res["hold_seconds"])
+        ev_frames = list(res["event_frames"])
+        avg_conf = (sum(frame_confs[s:e]) / max(1, e - s)) * 100.0
+
+        # Running rep count per frame inside this segment
+        if hold_s > 0.0:
+            for i in range(s, e):
+                frame_hold[i] = (i - s + 1) / fps
+            rep_display = f"{hold_s:.1f}s hold"
+            seen_feedback.append(f"{format_exercise_name(lbl)}: held {hold_s:.1f} s")
+        else:
+            ev_set = {s + ev for ev in ev_frames}
+            running = 0
+            for i in range(s, e):
+                if i in ev_set:
+                    running += 1
+                frame_reps[i] = running
+            rep_display = str(seg_reps)
+            total_reps_all += seg_reps
+
+        timeline_segments.append([
+            format_ts(s / fps),
+            format_ts(e / fps),
+            format_exercise_name(lbl),
+            rep_display,
+            f"{avg_conf:.1f}%",
+        ])
+
+    # 2. Write browser-playable WebM (VP80) with skeleton + live overlay
     out_file = tempfile.NamedTemporaryFile(suffix=".webm", delete=False)
     out_path = out_file.name
     out_file.close()
@@ -307,58 +321,23 @@ def render_annotated_video(
     fourcc = cv2.VideoWriter_fourcc(*"VP80")
     writer = cv2.VideoWriter(out_path, fourcc, fps, (width, height))
     if not writer.isOpened():
-        # Fallback to mp4v if VP80 is unavailable
         out_file = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
         out_path = out_file.name
         out_file.close()
         writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
 
-    rep_counter = RepCounter()
-    timeline_segments = []
-    cur_label = None
-    seg_start_frame = 0
-    seg_confs: List[float] = []
-    seg_start_reps = 0
-    seen_feedback: List[str] = []
-
     frame_idx = 0
-    n_df = len(df)
-
     while cap.isOpened():
         ok, frame = cap.read()
         if not ok:
             break
 
-        if frame_idx < n_df:
+        if frame_idx < n_frames:
             label = frame_labels[frame_idx]
             conf = frame_confs[frame_idx]
-            lm_px = df_row_to_landmarks_px(df.iloc[frame_idx], width, height)
-            rep_res = rep_counter.update(label, lm_px)
-            reps_now = rep_res.total_reps
-            stage_now = (rep_res.stage or "-").upper()
-            fb_text = rep_res.feedback[0] if rep_res.feedback else ""
-            if fb_text and fb_text not in seen_feedback and len(seen_feedback) < 5:
-                seen_feedback.append(fb_text)
+            lm_px = df_row_to_landmarks_px(df_img.iloc[frame_idx], width, height)
 
-            # Detect exercise switch for timeline
-            if label != cur_label:
-                if cur_label is not None:
-                    timeline_segments.append([
-                        format_ts(seg_start_frame / fps),
-                        format_ts(frame_idx / fps),
-                        format_exercise_name(cur_label),
-                        max(0, prev_reps_for_label - seg_start_reps),
-                        f"{(sum(seg_confs) / max(1, len(seg_confs))) * 100:.1f}%",
-                    ])
-                cur_label = label
-                seg_start_frame = frame_idx
-                seg_confs = [conf]
-                seg_start_reps = reps_now
-            else:
-                seg_confs.append(conf)
-            prev_reps_for_label = reps_now
-
-            # Draw MediaPipe skeleton overlay on the frame
+            # Draw MediaPipe skeleton overlay
             for a_idx, b_idx in POSE_CONNECTIONS_33:
                 if a_idx < len(lm_px) and b_idx < len(lm_px):
                     ax, ay = lm_px[a_idx][1], lm_px[a_idx][2]
@@ -382,9 +361,10 @@ def render_annotated_video(
                 frame, ex_text, (16, int(bar_h * 0.44)),
                 cv2.FONT_HERSHEY_SIMPLEX, font_scale, (80, 230, 140), 2, cv2.LINE_AA
             )
-            stats_text = f"Reps: {reps_now}  |  Stage: {stage_now}"
-            if fb_text:
-                stats_text += f"  |  {fb_text[:48]}"
+            if frame_hold[frame_idx] > 0.0:
+                stats_text = f"Hold: {frame_hold[frame_idx]:.1f} s"
+            else:
+                stats_text = f"Segment Reps: {frame_reps[frame_idx]}"
             cv2.putText(
                 frame, stats_text, (16, int(bar_h * 0.82)),
                 cv2.FONT_HERSHEY_SIMPLEX, font_scale * 0.72, (235, 238, 245), 1, cv2.LINE_AA
@@ -393,20 +373,8 @@ def render_annotated_video(
         writer.write(frame)
         frame_idx += 1
 
-    # Close final segment
-    if cur_label is not None:
-        timeline_segments.append([
-            format_ts(seg_start_frame / fps),
-            format_ts(frame_idx / fps),
-            format_exercise_name(cur_label),
-            max(0, prev_reps_for_label - seg_start_reps),
-            f"{(sum(seg_confs) / max(1, len(seg_confs))) * 100:.1f}%",
-        ])
-
     cap.release()
     writer.release()
-
-    total_reps_all = sum(int(row[3]) for row in timeline_segments)
     return out_path, timeline_segments, total_reps_all, seen_feedback
 
 
@@ -461,9 +429,9 @@ def predict_video(
     frame_labels, frame_confs = build_frame_predictions(total_frames, spans, win_labels, win_confs)
     frame_labels = merge_short_segments(frame_labels, fps=fps, min_sec=MIN_SEGMENT_SEC)
 
-    # 4. Render annotated video + count reps & build timeline
+    # 4. Count reps per segment with rep_engine.py & render annotated video
     out_video, timeline_rows, total_reps, feedback_tips = render_annotated_video(
-        video_path, df_img, frame_labels, frame_confs
+        video_path, df_img, df_world, frame_labels, frame_confs
     )
 
     # Overall Top-5 consensus
