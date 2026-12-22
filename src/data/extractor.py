@@ -39,7 +39,8 @@ def extract_landmarks_from_video(
     model_complexity: int = 2,
     min_detection_confidence: float = 0.5,
     min_tracking_confidence: float = 0.5,
-    world_landmarks: bool = False
+    world_landmarks: bool = False,
+    max_width: int = 640,
 ) -> pd.DataFrame:
     """
     Extracts 33 pose landmarks for each frame of a video using MediaPipe Pose.
@@ -87,6 +88,10 @@ def extract_landmarks_from_video(
                 break
 
             frame_idx += 1
+            h, w = frame.shape[:2]
+            if max_width and w > max_width:
+                new_h = max(1, int(round(h * (max_width / w))))
+                frame = cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
             ts_ms = int(frame_idx * 1000.0 / fps)
@@ -123,6 +128,10 @@ def extract_landmarks_from_video(
                 break
 
             frame_idx += 1
+            h, w = frame.shape[:2]
+            if max_width and w > max_width:
+                new_h = max(1, int(round(h * (max_width / w))))
+                frame = cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             result = pose.process(frame_rgb)
 
@@ -205,6 +214,7 @@ def extract_both_landmarks_from_video(
     model_complexity: int = 2,
     min_detection_confidence: float = 0.5,
     min_tracking_confidence: float = 0.5,
+    max_width: int = 640,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Extracts BOTH image and world 3D landmarks in a SINGLE MediaPipe pass.
 
@@ -260,6 +270,10 @@ def extract_both_landmarks_from_video(
             if not success:
                 break
             frame_idx += 1
+            h, w = frame.shape[:2]
+            if max_width and w > max_width:
+                new_h = max(1, int(round(h * (max_width / w))))
+                frame = cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
             ts_ms = int(frame_idx * 1000.0 / fps)
@@ -283,6 +297,10 @@ def extract_both_landmarks_from_video(
             if not success:
                 break
             frame_idx += 1
+            h, w = frame.shape[:2]
+            if max_width and w > max_width:
+                new_h = max(1, int(round(h * (max_width / w))))
+                frame = cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             result = pose.process(frame_rgb)
             img_lm = result.pose_landmarks.landmark if (result.pose_landmarks and result.pose_landmarks.landmark) else None
