@@ -160,6 +160,8 @@ def count_segment_reps(
         return {"reps": len(merged), "hold_seconds": 0.0, "event_frames": merged, "signal_name": "both_elbows"}
 
     # Elbow-driven moves (more visible side)
+    # Presses/push-up/dips/pushdown complete on extension (low -> high).
+    # Pulls (lat pulldown, pull up, t bar row) complete on flexion/pull peak (high -> low).
     if norm in (
         "bench press", "incline bench press", "decline bench press", "shoulder press",
         "push up", "tricep dips", "tricep pushdown", "lat pulldown", "pull up", "t bar row",
@@ -170,6 +172,8 @@ def count_segment_reps(
             ("RIGHT_SHOULDER", "RIGHT_ELBOW", "RIGHT_WRIST"),
         )
         sig = _median_smooth(_angle_3d(_get_xyz(df_world_seg, triplet[0]), _get_xyz(df_world_seg, triplet[1]), _get_xyz(df_world_seg, triplet[2])), fps)
+        if norm in ("lat pulldown", "pull up", "t bar row"):
+            sig = -sig
         events = _count_low_to_high_events(sig, fps, min_range=40.0, min_gap_sec=0.8)
         return {"reps": len(events), "hold_seconds": 0.0, "event_frames": events, "signal_name": "elbow_angle"}
 
@@ -185,6 +189,7 @@ def count_segment_reps(
         return {"reps": len(events), "hold_seconds": 0.0, "event_frames": events, "signal_name": "knee_angle"}
 
     # Hip-driven moves (more visible side)
+    # Leg raises finish at top (hip flexion: high -> low).
     if norm in ("deadlift", "romanian deadlift", "hip thrust", "leg raises"):
         triplet = _pick_more_visible_triplet(
             df_world_seg,
@@ -192,6 +197,8 @@ def count_segment_reps(
             ("RIGHT_SHOULDER", "RIGHT_HIP", "RIGHT_KNEE"),
         )
         sig = _median_smooth(_angle_3d(_get_xyz(df_world_seg, triplet[0]), _get_xyz(df_world_seg, triplet[1]), _get_xyz(df_world_seg, triplet[2])), fps)
+        if norm == "leg raises":
+            sig = -sig
         events = _count_low_to_high_events(sig, fps, min_range=40.0, min_gap_sec=0.8)
         return {"reps": len(events), "hold_seconds": 0.0, "event_frames": events, "signal_name": "hip_angle"}
 
@@ -206,7 +213,7 @@ def count_segment_reps(
         events = _count_low_to_high_events(sig, fps, min_range=40.0, min_gap_sec=0.8)
         return {"reps": len(events), "hold_seconds": 0.0, "event_frames": events, "signal_name": "shoulder_angle"}
 
-    # Chest fly machine: wrist distance / shoulder width
+    # Chest fly machine: wrist distance / shoulder width (inverted so squeeze counts)
     if norm == "chest fly machine":
         lw = _get_xyz(df_world_seg, "LEFT_WRIST")
         rw = _get_xyz(df_world_seg, "RIGHT_WRIST")
@@ -214,7 +221,7 @@ def count_segment_reps(
         rs = _get_xyz(df_world_seg, "RIGHT_SHOULDER")
         sw = np.maximum(np.linalg.norm(ls - rs, axis=1), 1e-4)
         ratio = _median_smooth(np.linalg.norm(lw - rw, axis=1) / sw, fps)
-        events = _count_low_to_high_events(ratio, fps, min_range=0.4, min_gap_sec=0.8)
+        events = _count_low_to_high_events(-ratio, fps, min_range=0.4, min_gap_sec=0.8)
         return {"reps": len(events), "hold_seconds": 0.0, "event_frames": events, "signal_name": "wrist_dist_ratio"}
 
     # Russian twist: side-to-side wrist movement relative to shoulder midpoint
