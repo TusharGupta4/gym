@@ -8,6 +8,7 @@ Upload any workout video to:
   3. Watch the annotated output video with live Exercise / Reps / Stage overlay.
 """
 
+import csv
 import math
 import sys
 import tempfile
@@ -378,21 +379,64 @@ def render_annotated_video(
     return out_path, timeline_segments, total_reps_all, seen_feedback
 
 
+def load_categorized_exercises() -> Dict[str, List[str]]:
+    """Load all exercises from exercises_catalog.csv grouped by category."""
+    catalog_path = PROJECT_ROOT / "exercises_catalog.csv"
+    categories: Dict[str, List[str]] = {}
+    if not catalog_path.exists():
+        return {"Supported (22)": [format_exercise_name(e) for e in ACTIONS]}
+
+    source_labels = {
+        "gym_day_exercises": "Gym Day Exercises",
+        "special_plan_template_exercises": "Special Plan Template",
+        "pt_day_template_exercises": "PT Day Template",
+        "signage_workout_exercises": "Signage Workout",
+    }
+    with catalog_path.open("r", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            name = (row.get("name") or "").strip()
+            if not name:
+                continue
+            cat = (row.get("category") or "").strip()
+            if not cat:
+                src = (row.get("source_table") or "").strip()
+                cat = source_labels.get(src, src.replace("_", " ").title() or "Other")
+            categories.setdefault(cat, [])
+            if name not in categories[cat]:
+                categories[cat].append(name)
+    return categories
+
+
 def predict_video(
-    video_path: str, model_quality: str, conf_threshold_pct: float
-) -> Tuple[Optional[str], str, Dict[str, float], List[List], str]:
+    video_path: str,
+    model_quality: str,
+    conf_threshold_pct: float,
+    selected_exercise: str = "",
+):
     if not video_path:
-        return None, "Please upload a video first.", {}, [], "No video provided."
+        yield None, "Please upload a video first.", {}, [], "No video provided."
+        return
 
     complexity = 2 if "Heavy" in model_quality else 1
     conf_threshold = float(conf_threshold_pct) / 100.0
     model, feat_dim = load_model()
 
+    # Fast initial pass: read only the first SEQ_LEN frames for immediate identification
+    cap = cv2.VideoCapture(video_path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total_video_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    cap.release()
+
+    # 1. Extract landmarks from the video
+    yield None, "### Identifying exercise from video start...", {}, [], "Extracting initial pose landmarks..."
+
     # 1. Extract BOTH image and world landmarks in a single MediaPipe pass
     df_img, df_world = extract_both_landmarks_from_video(video_path, model_complexity=complexity)
     total_frames = len(df_img)
     if total_frames == 0:
-        return None, "Could not read any frames from the video.", {}, [], "0 frames read."
+        yield None, "Could not read any frames from the video.", {}, [], "0 frames read."
+        return
 
     cap_tmp = cv2.VideoCapture(video_path)
     fps = cap_tmp.get(cv2.CAP_PROP_FPS) or 30.0
@@ -409,18 +453,34 @@ def predict_video(
     stats = np.load(norm_path)
     features = ((features - stats["mean"]) / stats["std"]).astype(np.float32)
     if features.shape[1] != feat_dim:
-        return (
+        yield (
             None,
             f"Feature mismatch: got {features.shape[1]}, expected {feat_dim}.",
             {},
             [],
             "Error during feature extraction.",
         )
+        return
 
     # 3. Sliding-window inference with confidence threshold gating
     windows, spans = make_sliding_windows(features, seq_len=SEQ_LEN, stride=DEFAULT_STRIDE)
     with torch.no_grad():
         probs = torch.softmax(model(torch.from_numpy(windows).to(DEVICE)), dim=-1).cpu().numpy()
+
+    # Immediate yield of identification before heavy video rendering
+    mean_probs_early = probs.mean(axis=0)
+    top_indices_early = np.argsort(mean_probs_early)[::-1]
+    top_idx_early = int(top_indices_early[0])
+    top_label_early = format_exercise_name(ACTIONS[top_idx_early])
+    top_conf_early = float(mean_probs_early[top_idx_early]) * 100.0
+    top5_early = {format_exercise_name(ACTIONS[int(i)]): float(mean_probs_early[int(i)]) for i in top_indices_early[:5]}
+    yield (
+        None,
+        f"### Identified Exercise: **{top_label_early}** ({top_conf_early:.1f}%)\n*Counting reps & rendering annotated video...*",
+        top5_early,
+        [],
+        "Rendering annotated video...",
+    )
 
     # Centered probability average (window=9) -> argmax -> Uncertain if < threshold -> merge < 3 s
     win_labels, win_confs = smooth_probabilities_centered(
@@ -448,7 +508,9 @@ def predict_video(
         f"**Total Reps Counted:** `{total_reps}`  |  **Exercises Detected in Video:** `{unique_exercises}`"
     )
     fb_md = "\n".join(f"- {tip}" for tip in feedback_tips) if feedback_tips else "- None"
+    selected_line = f"- **Selected Exercise:** `{selected_exercise}`\n" if selected_exercise else ""
     details = (
+        f"{selected_line}"
         f"- **Model:** `SkelGym-Aug Dual-Branch Transformer (mix_v2, 82.1% val acc)`\n"
         f"- **Confidence Threshold:** `{int(conf_threshold_pct)}%`\n"
         f"- **Frames Analyzed:** `{total_frames}` (`{detected_frames}` with pose, `{detect_pct:.1f}%`)\n"
@@ -456,19 +518,48 @@ def predict_video(
         f"- **Device:** `{DEVICE}`\n"
         f"**Form Feedback Seen:**\n{fb_md}"
     )
-    return out_video, headline, top5, timeline_rows, details
+    yield out_video, headline, top5, timeline_rows, details
 
 
 def build_ui() -> gr.Blocks:
     exercises_md = ", ".join(f"`{format_exercise_name(e)}`" for e in ACTIONS)
+    categorized_exercises = load_categorized_exercises()
 
     with gr.Blocks(title="SkelGym + PoseFit — Exercise & Rep Analyzer") as demo:
         gr.Markdown(
             "# SkelGym + PoseFit — Video Exercise & Rep Analyzer\n"
-            "Upload any workout video to track **which exercise is being performed throughout the video** "
-            "(automatically detecting switches), **count reps**, and see **form feedback**."
+            "First **select an exercise** from the categorized catalog below, then **upload a workout video** "
+            "to track exercises, **count reps**, and see **form feedback**."
         )
 
+        gr.Markdown("### Step 1: Select Exercise (Categorized)")
+        selected_exercise_box = gr.Textbox(
+            label="Selected Exercise",
+            value="",
+            interactive=False,
+            placeholder="Choose an exercise from any category tab below...",
+        )
+
+        category_radios = []
+        with gr.Tabs():
+            for cat_name, items in categorized_exercises.items():
+                with gr.Tab(f"{cat_name} ({len(items)})"):
+                    radio = gr.Radio(
+                        choices=items,
+                        value=None,
+                        label=f"{cat_name} Exercises",
+                        interactive=True,
+                    )
+                    category_radios.append(radio)
+
+        for radio in category_radios:
+            radio.change(
+                fn=lambda val: val or "",
+                inputs=[radio],
+                outputs=[selected_exercise_box],
+            )
+
+        gr.Markdown("### Step 2: Upload Video & Analyze")
         with gr.Row():
             with gr.Column(scale=1):
                 video_input = gr.Video(label="Upload Workout Video (.mp4 / .mov / .avi)")
@@ -502,7 +593,7 @@ def build_ui() -> gr.Blocks:
 
         analyze_btn.click(
             fn=predict_video,
-            inputs=[video_input, quality_radio, conf_slider],
+            inputs=[video_input, quality_radio, conf_slider, selected_exercise_box],
             outputs=[video_output, result_headline, top5_output, timeline_output, stats_output],
         )
 

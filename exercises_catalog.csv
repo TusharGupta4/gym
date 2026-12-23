@@ -1,0 +1,295 @@
+source_table,id,name,category,equipment,default_rep_range,occurrences
+gym_tracker_exercises,16,Barbell Curl,Arms,Barbell,8-12,1
+gym_tracker_exercises,53,Dumbell Curl alternate,Arms,Dumbbell,8-12,1
+gym_tracker_exercises,18,Hammer Curl,Arms,Dumbbell,8-12,1
+gym_tracker_exercises,68,Overhead Rope Extension,Arms,Cable,8-12,1
+gym_tracker_exercises,70,Tricep Side Stretch,Arms,Cable,8-12,1
+gym_tracker_exercises,17,Triceps Pushdown,Arms,Cable,10-15,1
+gym_tracker_exercises,69,V angle Pushdown,Arms,Cable,8-12,1
+gym_tracker_exercises,6,Bent Over Barbell Row,Back,Barbell,8-12,1
+gym_tracker_exercises,56,Cable pullovers,Back,Cable,8-12,1
+gym_tracker_exercises,54,Chest support Row,Back,Dumbbell,8-12,1
+gym_tracker_exercises,55,Close grip Row,Back,Machine,8-12,1
+gym_tracker_exercises,5,Conventional Deadlift,Back,Barbell,3-6,1
+gym_tracker_exercises,7,Lat Pulldown,Back,Cable,8-12,1
+gym_tracker_exercises,8,Seated Cable Row,Back,Cable,8-12,1
+gym_tracker_exercises,3,Cable Fly,Chest,Cable,10-15,1
+gym_tracker_exercises,66,Cable high to low,Chest,Cable,8-12,1
+gym_tracker_exercises,64,Chest Fly,Chest,Machine,8-12,1
+gym_tracker_exercises,1,Flat Barbell Bench Press,Chest,Barbell,8-12,1
+gym_tracker_exercises,63,Flat Dumbbell Press,Chest,Dumbbell,8-12,1
+gym_tracker_exercises,67,Flat Dumbebell pullover,Chest,Dumbbell,8-12,1
+gym_tracker_exercises,2,Incline Dumbbell Press,Chest,Dumbbell,10-12,1
+gym_tracker_exercises,62,Incline machine chest press,Chest,Machine,8-12,1
+gym_tracker_exercises,4,Push Up,Chest,Bodyweight,8-15,1
+gym_tracker_exercises,65,Pushups,Chest,Bodyweight,8-12,1
+gym_tracker_exercises,20,Cable Crunch,Core,Cable,10-15,1
+gym_tracker_exercises,21,Hanging Leg Raise,Core,Bodyweight,8-12,1
+gym_tracker_exercises,19,Plank,Core,Bodyweight,20-60,1
+gym_tracker_exercises,9,Barbell Back Squat,Legs,Barbell,6-10,1
+gym_tracker_exercises,11,Leg Press,Legs,Machine,10-15,1
+gym_tracker_exercises,10,Romanian Deadlift,Legs,Barbell,8-12,1
+gym_tracker_exercises,22,Smith Machine Squat,Legs,Smith Machine,8-12,1
+gym_tracker_exercises,12,Walking Lunge,Legs,Dumbbell,8-12,1
+gym_tracker_exercises,14,Dumbbell Lateral Raise,Shoulders,Dumbbell,10-15,1
+gym_tracker_exercises,59,Face pull,Shoulders,Cable,8-12,1
+gym_tracker_exercises,15,Face Pull,Shoulders,Cable,12-15,1
+gym_tracker_exercises,50,Front dumbbell raises,Shoulders,Dumbbell,8-12,1
+gym_tracker_exercises,58,Lateral raises,Shoulders,Dumbbell,8-12,1
+gym_tracker_exercises,48,My program,Shoulders,Dumbbell,8-12,1
+gym_tracker_exercises,13,Overhead Press,Shoulders,Barbell,6-10,1
+gym_tracker_exercises,57,Shoulder press,Shoulders,Dumbbell,8-12,1
+gym_tracker_exercises,61,Shrugs,Shoulders,Dumbbell,8-12,1
+gym_tracker_exercises,52,Shrugs,Shoulders,Cable,8-12,1
+gym_tracker_exercises,60,Upright row,Shoulders,Cable,8-12,1
+gym_tracker_exercises,51,Upright Row,Shoulders,Barbell,8-12,1
+gym_tracker_exercises,49,Vertical shoulder press,Shoulders,Dumbbell,8-12,1
+gym_day_exercises,,"2 min on main lifts, 60–90 sec on the rest",,,,12
+gym_day_exercises,,2–3 min between exercises,,,,36
+gym_day_exercises,,90/90 hip opener,,,,1
+gym_day_exercises,,A1 Back squat,,,,12
+gym_day_exercises,,A1 Barbell bench press,,,,36
+gym_day_exercises,,A1 Barbell curl,,,,24
+gym_day_exercises,,A1 Dumbbell shoulder press,,,,12
+gym_day_exercises,,A2 Barbell curl,,,,12
+gym_day_exercises,,A2 Close-grip bench press,,,,24
+gym_day_exercises,,A2 Lat pulldown or chin-up,,,,12
+gym_day_exercises,,A2 Lying leg curl,,,,12
+gym_day_exercises,,A2 Pull-up,,,,24
+gym_day_exercises,,Ab board cooldown,,,,1
+gym_day_exercises,,Ab board curl,,,,288
+gym_day_exercises,,Ab board easy,,,,148
+gym_day_exercises,,Accessory – reps,,,,12
+gym_day_exercises,,Accessory – sets,,,,12
+gym_day_exercises,,Assisted pull-ups,,,,99
+gym_day_exercises,,"At least 2 years of training, excellent technique and a spotter or safety setup",,,,36
+gym_day_exercises,,"At least 6–12 months of regular gym training; comfortable with machines, dumbbells and basic barbell lifts",,,,12
+gym_day_exercises,,B1 Hammer curl,,,,24
+gym_day_exercises,,B1 Incline dumbbell press,,,,24
+gym_day_exercises,,B2 Rope pushdown,,,,24
+gym_day_exercises,,B2 T-bar or barbell row,,,,24
+gym_day_exercises,,Back extension,,,,36
+gym_day_exercises,,Back extension mobility,,,,148
+gym_day_exercises,,Back extension Zone 2,,,,1
+gym_day_exercises,,Back squat,,,,36
+gym_day_exercises,,Bar pushdown,,,,147
+gym_day_exercises,,Barbell bench press,,,,12
+gym_day_exercises,,Barbell curl,,,,60
+gym_day_exercises,,Barbell Romanian deadlift,,,,2
+gym_day_exercises,,Barbell row,,,,24
+gym_day_exercises,,Bench 3RM estimate,,,,1
+gym_day_exercises,,Bench density sets,,,,2
+gym_day_exercises,,Bench light,,,,2
+gym_day_exercises,,Bench retest,,,,2
+gym_day_exercises,,Blast,,,,288
+gym_day_exercises,,Breathing stretch,,,,2
+gym_day_exercises,,Build 1,,,,36
+gym_day_exercises,,Build 2,,,,36
+gym_day_exercises,,C1 Cable fly,,,,24
+gym_day_exercises,,C2 Straight-arm pulldown,,,,24
+gym_day_exercises,,Cable chop intervals,,,,3
+gym_day_exercises,,Cable crossover,,,,60
+gym_day_exercises,,Cable crunch,,,,84
+gym_day_exercises,,Cable curl,,,,12
+gym_day_exercises,,Cable curls,,,,147
+gym_day_exercises,,Cable face-pull,,,,241
+gym_day_exercises,,Cable flush,,,,1
+gym_day_exercises,,Cable fly,,,,120
+gym_day_exercises,,Cable last push,,,,2
+gym_day_exercises,,Cable lateral raise,,,,158
+gym_day_exercises,,Cable overhead triceps,,,,1
+gym_day_exercises,,Cable press,,,,97
+gym_day_exercises,,Cable pushdown,,,,24
+gym_day_exercises,,Cable rope pushdown,,,,72
+gym_day_exercises,,Cable row,,,,48
+gym_day_exercises,,Cable slams,,,,2
+gym_day_exercises,,Cage bench press,,,,48
+gym_day_exercises,,Cage hip hinge,,,,2
+gym_day_exercises,,Cage overhead press,,,,48
+gym_day_exercises,,Cage pull-up,,,,48
+gym_day_exercises,,Cage squat,,,,108
+gym_day_exercises,,Cage vertical jump,,,,1
+gym_day_exercises,,Calf raises,,,,147
+gym_day_exercises,,Cat-cow,,,,1
+gym_day_exercises,,Cat-cow + child pose,,,,1
+gym_day_exercises,,Cat-cow + thread needle,,,,2
+gym_day_exercises,,Chest-supported or machine row,,,,24
+gym_day_exercises,,Chest-supported row,,,,97
+gym_day_exercises,,Close-grip bench press,,,,24
+gym_day_exercises,,Close-grip press,,,,1
+gym_day_exercises,,Core crunchers,,,,252
+gym_day_exercises,,Cruise,,,,144
+gym_day_exercises,,Dead bug,,,,2
+gym_day_exercises,,Decline chest press,,,,147
+gym_day_exercises,,Decline machine or barbell press,,,,12
+gym_day_exercises,,Decline machine press,,,,12
+gym_day_exercises,,Deload,,,,24
+gym_day_exercises,,Deload + review,,,,12
+gym_day_exercises,,Dips (assisted if needed),,,,12
+gym_day_exercises,,Dips / assisted dip,,,,24
+gym_day_exercises,,Dual-pulley waves,,,,1
+gym_day_exercises,,Dumbbell lateral raise,,,,72
+gym_day_exercises,,Dumbbell shrug,,,,60
+gym_day_exercises,,"Each muscle is trained once a week, so keep technique strict and push progression each session. Leg day is long: do not skip it.",,,,12
+gym_day_exercises,,Effort,,,,48
+gym_day_exercises,,Experienced lifters who respond to low volume and high intensity and want short sessions.,,,,36
+gym_day_exercises,,Face pull or rear delt fly,,,,12
+gym_day_exercises,,Flat barbell bench press,,,,36
+gym_day_exercises,,Flat barbell or machine bench press,,,,12
+gym_day_exercises,,Flat bench press,,,,51
+gym_day_exercises,,Flat dumbbell press,,,,24
+gym_day_exercises,,Flat machine or dumbbell press,,,,12
+gym_day_exercises,,Flat machine press,,,,139
+gym_day_exercises,,Front raise,,,,24
+gym_day_exercises,,Front raise (plate or cable),,,,12
+gym_day_exercises,,Glute bridge,,,,1
+gym_day_exercises,,Hack squat,,,,12
+gym_day_exercises,,Hack squat or Smith squat,,,,12
+gym_day_exercises,,Hammer curl,,,,48
+gym_day_exercises,,Hammer curls,,,,147
+gym_day_exercises,,Hamstring curl,,,,42
+gym_day_exercises,,Hanging leg raise,,,,12
+gym_day_exercises,,Hanging or lying leg raise,,,,48
+gym_day_exercises,,Hip 90/90 flow,,,,2
+gym_day_exercises,,Hip extension,,,,290
+gym_day_exercises,,Hip extension lockout,,,,1
+gym_day_exercises,,Hip hinge mobility,,,,3
+gym_day_exercises,,Hip thrust / glute bridge,,,,48
+gym_day_exercises,,Hyperextensions,,,,147
+gym_day_exercises,,Incline barbell or machine press,,,,12
+gym_day_exercises,,Incline chest press-closegrip vertical,,,,2
+gym_day_exercises,,Incline chest press-closegrip vertical+ butterfly Super set,,,,1
+gym_day_exercises,,Incline dumbbell curl,,,,60
+gym_day_exercises,,Incline dumbbell press,,,,72
+gym_day_exercises,,Incline machine or barbell press,,,,12
+gym_day_exercises,,Incline machine press,,,,304
+gym_day_exercises,,Isolation – reps,,,,12
+gym_day_exercises,,Isolation – sets,,,,12
+gym_day_exercises,,Item,,,,48
+gym_day_exercises,,Lat pulldown,,,,354
+gym_day_exercises,,Lat pulldown (wide grip),,,,12
+gym_day_exercises,,Lat pulldown finishers,,,,1
+gym_day_exercises,,Lat pulldown heavy,,,,50
+gym_day_exercises,,Lat pulldown intervals,,,,2
+gym_day_exercises,,Lateral raise,,,,36
+gym_day_exercises,,Lateral raise machine,,,,12
+gym_day_exercises,,Lean Muscle Gain meal plans,,,,48
+gym_day_exercises,,Leg extension,,,,379
+gym_day_exercises,,Leg press,,,,194
+gym_day_exercises,,Leg press heavy,,,,50
+gym_day_exercises,,Leg press light,,,,2
+gym_day_exercises,,Leg press or hack squat,,,,12
+gym_day_exercises,,Leg press retest,,,,2
+gym_day_exercises,,Leg press speed,,,,2
+gym_day_exercises,,"Lifters who like long, focused sessions on one muscle at a time and have a flexible schedule.",,,,12
+gym_day_exercises,,Lying leg curl,,,,268
+gym_day_exercises,,Machine chest press,,,,21
+gym_day_exercises,,Machine or barbell overhead press,,,,12
+gym_day_exercises,,Machine or cable curl,,,,12
+gym_day_exercises,,Machine overhead press,,,,159
+gym_day_exercises,,Machine row,,,,12
+gym_day_exercises,,Main compounds – reps,,,,12
+gym_day_exercises,,Main compounds – sets,,,,12
+gym_day_exercises,,Mid machine row,,,,147
+gym_day_exercises,,Mobility / activation,,,,63
+gym_day_exercises,,One-arm dumbbell row,,,,60
+gym_day_exercises,,Overhead press,,,,13
+gym_day_exercises,,Overhead triceps extension,,,,114
+gym_day_exercises,,Parallel bar dips,,,,105
+gym_day_exercises,,Parallel bar dips / assisted dip,,,,42
+gym_day_exercises,,Peak,,,,36
+gym_day_exercises,,Pec deck,,,,2
+gym_day_exercises,,Pec deck fly,,,,352
+gym_day_exercises,,Phase,,,,48
+gym_day_exercises,,Plank,,,,1
+gym_day_exercises,,Posterior chain mobility,,,,3
+gym_day_exercises,,Power squat,,,,145
+gym_day_exercises,,Power squat / Smith machine squat,,,,147
+gym_day_exercises,,Power squat polish,,,,2
+gym_day_exercises,,Power squat to box,,,,3
+gym_day_exercises,,Preacher curl,,,,144
+gym_day_exercises,,Preacher machine curl,,,,24
+gym_day_exercises,,Preacher machine curls,,,,147
+gym_day_exercises,,Push-up (add weight when easy),,,,12
+gym_day_exercises,,Rack deadlift,,,,52
+gym_day_exercises,,Rack light RDL,,,,2
+gym_day_exercises,,Rack shrug + hold,,,,1
+gym_day_exercises,,Rear delt fly,,,,416
+gym_day_exercises,,Rear delt machine,,,,12
+gym_day_exercises,,Rest-pause set (1 per exercise) – reps,,,,36
+gym_day_exercises,,Rest-pause set (1 per exercise) – sets,,,,36
+gym_day_exercises,,"Rest-pause sets to failure are demanding on joints and recovery. Use machines or a spotter. Weeks 1–8 are the blast phase, weeks 9–12 are cruise (lower intensity).",,,,36
+gym_day_exercises,,Romanian deadlift,,,,75
+gym_day_exercises,,Row 1k retest,,,,2
+gym_day_exercises,,Row repeats,,,,3
+gym_day_exercises,,Row time trial,,,,1
+gym_day_exercises,,Screening squat hold,,,,1
+gym_day_exercises,,Seated cable row,,,,231
+gym_day_exercises,,Seated calf raise,,,,84
+gym_day_exercises,,Seated dumbbell shoulder press,,,,60
+gym_day_exercises,,Seated leg curl,,,,12
+gym_day_exercises,,Seated row,,,,49
+gym_day_exercises,,Seated row easy,,,,2
+gym_day_exercises,,Seated row flush,,,,2
+gym_day_exercises,,Seated row Zone 2,,,,1
+gym_day_exercises,,Shrugs,,,,147
+gym_day_exercises,,Single-arm cable curl,,,,96
+gym_day_exercises,,Single-arm cable pushdown,,,,12
+gym_day_exercises,,Single-arm cable row,,,,144
+gym_day_exercises,,Single-arm row,,,,1
+gym_day_exercises,,Single-leg extension,,,,2
+gym_day_exercises,,Single-leg hip extension,,,,1
+gym_day_exercises,,Skull crusher,,,,48
+gym_day_exercises,,Smith calf raise,,,,96
+gym_day_exercises,,Smith incline press,,,,1
+gym_day_exercises,,Smith machine or power squat,,,,60
+gym_day_exercises,,Smith press,,,,98
+gym_day_exercises,,Smith row,,,,96
+gym_day_exercises,,Smith squat,,,,84
+gym_day_exercises,,Standing barbell or machine overhead press,,,,12
+gym_day_exercises,,Standing calf raise,,,,122
+gym_day_exercises,,Standing lunges,,,,6
+gym_day_exercises,,Standing lunges raise,,,,1
+gym_day_exercises,,Standing overhead press,,,,24
+gym_day_exercises,,Straight-arm pulldown,,,,90
+gym_day_exercises,,Strict overhead press,,,,144
+gym_day_exercises,,Sumo deadlift,,,,147
+gym_day_exercises,,Surya Namaskar,,,,63
+gym_day_exercises,,T-bar or barbell row,,,,12
+gym_day_exercises,,Thoracic extension,,,,7
+gym_day_exercises,,Treadmill / cycling,,,,87
+gym_day_exercises,,Twister,,,,63
+gym_day_exercises,,Upright row,,,,147
+gym_day_exercises,,Upright row (wide grip),,,,12
+gym_day_exercises,,Walking lunge,,,,24
+gym_day_exercises,,Walking lunges,,,,3
+gym_day_exercises,,Weighted chin-up,,,,1
+gym_day_exercises,,Weighted pull-up or lat pulldown,,,,24
+gym_day_exercises,,Wide lat pulldown,,,,97
+special_plan_template_exercises,,Arm Wave Pulses,,,,1
+special_plan_template_exercises,,Breath Reset,,,,1
+special_plan_template_exercises,,Cool Down Stretch,,,,1
+special_plan_template_exercises,,Cooldown Flow,,,,1
+special_plan_template_exercises,,Core Twist Pulse,,,,1
+special_plan_template_exercises,,Grapevine Combo,,,,1
+special_plan_template_exercises,,Jump Rope High Knee,,,,1
+special_plan_template_exercises,,Jumping Jack Remix,,,,1
+special_plan_template_exercises,,Merengue March,,,,1
+special_plan_template_exercises,,Salsa Hip Rolls,,,,1
+special_plan_template_exercises,,Seated Forward Fold,,,,1
+special_plan_template_exercises,,Side Shuffle Bursts,,,,1
+special_plan_template_exercises,,Standing Quad Stretch,,,,1
+special_plan_template_exercises,,World Music Walk,,,,1
+special_plan_template_exercises,,Zumba Basic Step,,,,1
+pt_day_template_exercises,,Back Squat,,,,1
+pt_day_template_exercises,,Band Pull-Apart Finisher,,,,1
+pt_day_template_exercises,,Barbell Bench Press,,,,1
+pt_day_template_exercises,,Cable Face Pull,,,,1
+pt_day_template_exercises,,Calf Raise Ladder,,,,1
+pt_day_template_exercises,,Hanging Knee Raise,,,,1
+pt_day_template_exercises,,Hip Flexor Stretch Flow,,,,1
+pt_day_template_exercises,,One-Arm Dumbbell Row,,,,1
+pt_day_template_exercises,,Romanian Deadlift,,,,1
+pt_day_template_exercises,,Seated Shoulder Press,,,,1
+pt_day_template_exercises,,Walking Lunge,,,,1
+signage_workout_exercises,,Squats,,,,1
