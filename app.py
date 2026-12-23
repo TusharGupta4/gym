@@ -10,6 +10,8 @@ Upload any workout video to:
 
 import csv
 import math
+import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -314,18 +316,11 @@ def render_annotated_video(
             f"{avg_conf:.1f}%",
         ])
 
-    # 2. Write browser-playable WebM (VP80) with skeleton + live overlay
-    out_file = tempfile.NamedTemporaryFile(suffix=".webm", delete=False)
-    out_path = out_file.name
-    out_file.close()
-
-    fourcc = cv2.VideoWriter_fourcc(*"VP80")
-    writer = cv2.VideoWriter(out_path, fourcc, fps, (width, height))
-    if not writer.isOpened():
-        out_file = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
-        out_path = out_file.name
-        out_file.close()
-        writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+    # 2. Write temporary MP4 with OpenCV, then encode universal H.264 MP4 (works in browser, phone & WhatsApp)
+    raw_file = tempfile.NamedTemporaryFile(suffix="_raw.mp4", delete=False)
+    raw_path = raw_file.name
+    raw_file.close()
+    writer = cv2.VideoWriter(raw_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
 
     frame_idx = 0
     while cap.isOpened():
@@ -376,6 +371,30 @@ def render_annotated_video(
 
     cap.release()
     writer.release()
+
+    out_file = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+    out_path = out_file.name
+    out_file.close()
+    try:
+        import imageio_ffmpeg
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        cmd = [
+            ffmpeg_exe, "-y",
+            "-i", raw_path,
+            "-c:v", "libx264",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            "-preset", "fast",
+            "-crf", "23",
+            out_path,
+        ]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.remove(raw_path)
+    except Exception:
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        out_path = raw_path
+
     return out_path, timeline_segments, total_reps_all, seen_feedback
 
 
@@ -521,81 +540,270 @@ def predict_video(
     yield out_video, headline, top5, timeline_rows, details
 
 
+def stream_video(video_path: str, model_quality: str, conf_threshold_pct: float):
+    """Streams frames at 1x real-time video speed while analyzing pose, exercise & reps live."""
+    if not video_path:
+        yield None, "Please upload a video first."
+        return
+
+    import time
+    import mediapipe as mp
+    from collections import deque
+    from src.data.extractor import _ensure_task_model
+
+    complexity = 2 if "Heavy" in model_quality else 1
+    conf_threshold = float(conf_threshold_pct) / 100.0
+    model, _ = load_model()
+    norm_path = PROJECT_ROOT / "artifacts" / "reference" / "seed42" / "normalization_mix_v2.npz"
+    stats = np.load(norm_path)
+    mean_v, std_v = stats["mean"], stats["std"]
+
+    cap = cv2.VideoCapture(video_path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 640
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
+
+    disp_w = min(640, width)
+    disp_h = max(1, int(round(height * (disp_w / width))))
+
+    from mediapipe.tasks import python as mp_python
+    from mediapipe.tasks.python import vision as mp_vision
+    task_path = _ensure_task_model(model_complexity=complexity)
+    options = mp_vision.PoseLandmarkerOptions(
+        base_options=mp_python.BaseOptions(model_asset_path=task_path),
+        output_segmentation_masks=False,
+        min_pose_detection_confidence=0.5,
+        min_tracking_confidence=0.5,
+        running_mode=mp_vision.RunningMode.VIDEO,
+    )
+    detector = mp_vision.PoseLandmarker.create_from_options(options)
+
+    world_buf: deque = deque(maxlen=SEQ_LEN)
+    seg_world_rows: List[List[float]] = []
+    prob_buf: deque = deque(maxlen=5)
+    cur_label = "Detecting..."
+    cur_raw_label = ""
+    cur_conf = 0.0
+    cur_reps = 0
+    cur_hold_s = 0.0
+    seg_start_t = time.perf_counter()
+    cur_frame_idx = 0
+    proc_count = 0
+    last_ts_ms = -1
+
+    col_names = []
+    for pt in RAW_POINTS_33:
+        col_names.extend([f"{pt}_x", f"{pt}_y", f"{pt}_z", f"{pt}_visibility"])
+
+    t0 = time.perf_counter()
+    try:
+        while True:
+            elapsed = time.perf_counter() - t0
+            target_idx = int(elapsed * fps)
+            if total_frames > 0 and target_idx >= total_frames:
+                break
+
+            while cur_frame_idx < target_idx:
+                if not cap.grab():
+                    return
+                cur_frame_idx += 1
+
+            ok, frame = cap.read()
+            if not ok:
+                break
+            cur_frame_idx += 1
+            proc_count += 1
+
+            if width > disp_w:
+                frame = cv2.resize(frame, (disp_w, disp_h), interpolation=cv2.INTER_AREA)
+
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+            ts_ms = int(cur_frame_idx * 1000.0 / fps)
+            if ts_ms <= last_ts_ms:
+                ts_ms = last_ts_ms + 1
+            last_ts_ms = ts_ms
+            res = detector.detect_for_video(mp_img, ts_ms)
+
+            lm_px = []
+            if res.pose_landmarks and len(res.pose_landmarks) > 0:
+                for idx_pt, lm in enumerate(res.pose_landmarks[0]):
+                    lm_px.append((idx_pt, int(lm.x * disp_w), int(lm.y * disp_h)))
+
+            if res.pose_world_landmarks and len(res.pose_world_landmarks) > 0:
+                row = []
+                for lm in res.pose_world_landmarks[0]:
+                    vis = 1.0 if lm.visibility is None else float(lm.visibility)
+                    row.extend([float(lm.x), float(lm.y), float(lm.z), vis])
+                world_buf.append(row)
+                seg_world_rows.append(row)
+
+            if len(world_buf) == SEQ_LEN and proc_count % 2 == 0:
+                df_w = pd.DataFrame(list(world_buf), columns=col_names)
+                feats = extract_features_by_method(df_w, method=FEATURE_METHOD)
+                feats = np.nan_to_num(feats, nan=0.0, posinf=0.0, neginf=0.0)
+                feats = ((feats - mean_v) / std_v).astype(np.float32)
+                with torch.no_grad():
+                    x = torch.from_numpy(feats[np.newaxis, :, :]).to(DEVICE)
+                    p = torch.softmax(model(x), dim=-1).cpu().numpy()[0]
+                prob_buf.append(p)
+                avg_p = np.mean(list(prob_buf), axis=0)
+                best_i = int(np.argmax(avg_p))
+                cur_conf = float(avg_p[best_i])
+                new_raw = "Uncertain" if cur_conf < conf_threshold else ACTIONS[best_i]
+                if new_raw != cur_raw_label:
+                    prev_raw = cur_raw_label
+                    cur_raw_label = new_raw
+                    cur_label = "Uncertain" if new_raw == "Uncertain" else format_exercise_name(new_raw)
+                    # Keep full buffer on first detection so rep #1 isn't lost
+                    if prev_raw not in ("", "Uncertain"):
+                        seg_world_rows = seg_world_rows[-min(len(seg_world_rows), 8):]
+                        seg_start_t = time.perf_counter()
+                    cur_reps = 0
+                    cur_hold_s = 0.0
+
+                if cur_raw_label not in ("", "Uncertain") and len(seg_world_rows) >= 6:
+                    elapsed_seg = max(0.2, time.perf_counter() - seg_start_t)
+                    eff_fps = len(seg_world_rows) / elapsed_seg
+                    df_seg = pd.DataFrame(seg_world_rows, columns=col_names)
+                    rep_res = count_segment_reps(df_seg, cur_raw_label, fps=eff_fps)
+                    cur_reps = int(rep_res["reps"])
+                    cur_hold_s = float(rep_res["hold_seconds"])
+
+            for a_idx, b_idx in POSE_CONNECTIONS_33:
+                if a_idx < len(lm_px) and b_idx < len(lm_px):
+                    _, ax, ay = lm_px[a_idx]
+                    _, bx, by = lm_px[b_idx]
+                    if (ax > 0 or ay > 0) and (bx > 0 or by > 0):
+                        cv2.line(frame, (ax, ay), (bx, by), (80, 230, 140), 2, cv2.LINE_AA)
+            for _, px, py in lm_px:
+                if px > 0 or py > 0:
+                    cv2.circle(frame, (px, py), 3, (255, 255, 255), -1, cv2.LINE_AA)
+                    cv2.circle(frame, (px, py), 2, (0, 180, 255), -1, cv2.LINE_AA)
+
+            rep_txt = f"Hold: {cur_hold_s:.1f}s" if cur_hold_s > 0.0 else f"Reps: {cur_reps}"
+            bar_h = min(68, max(52, int(disp_h * 0.16)))
+            overlay = frame.copy()
+            cv2.rectangle(overlay, (0, 0), (disp_w, bar_h), (20, 24, 33), -1)
+            cv2.addWeighted(overlay, 0.72, frame, 0.28, 0, frame)
+            cv2.putText(
+                frame,
+                f"{cur_label}  ({cur_conf * 100:.0f}%)",
+                (12, int(bar_h * 0.44)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.62, (80, 230, 140), 2, cv2.LINE_AA,
+            )
+            cv2.putText(
+                frame,
+                rep_txt,
+                (12, int(bar_h * 0.84)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (235, 238, 245), 1, cv2.LINE_AA,
+            )
+
+            status = f"### Live (1x): **{cur_label}** ({cur_conf * 100:.1f}%) | **{rep_txt}** — `{cur_frame_idx / fps:.1f}s`"
+            yield cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), status
+    finally:
+        detector.close()
+        cap.release()
+
+
 def build_ui() -> gr.Blocks:
     exercises_md = ", ".join(f"`{format_exercise_name(e)}`" for e in ACTIONS)
     categorized_exercises = load_categorized_exercises()
 
-    with gr.Blocks(title="SkelGym + PoseFit — Exercise & Rep Analyzer") as demo:
+    with gr.Blocks(title="SkelGym — Exercise & Rep Analyzer") as demo:
         gr.Markdown(
-            "# SkelGym + PoseFit — Video Exercise & Rep Analyzer\n"
-            "First **select an exercise** from the categorized catalog below, then **upload a workout video** "
-            "to track exercises, **count reps**, and see **form feedback**."
+            "# SkelGym — Video Exercise & Rep Analyzer\n"
+            "Use **Live Stream** to watch your uploaded video analyze in real time (1x speed + live reps), "
+            "or **Full Analysis** to select an exercise category, view the timeline, and download an H.264 `.mp4`."
         )
 
-        gr.Markdown("### Step 1: Select Exercise (Categorized)")
-        selected_exercise_box = gr.Textbox(
-            label="Selected Exercise",
-            value="",
-            interactive=False,
-            placeholder="Choose an exercise from any category tab below...",
-        )
-
-        category_radios = []
         with gr.Tabs():
-            for cat_name, items in categorized_exercises.items():
-                with gr.Tab(f"{cat_name} ({len(items)})"):
-                    radio = gr.Radio(
-                        choices=items,
-                        value=None,
-                        label=f"{cat_name} Exercises",
-                        interactive=True,
-                    )
-                    category_radios.append(radio)
-
-        for radio in category_radios:
-            radio.change(
-                fn=lambda val: val or "",
-                inputs=[radio],
-                outputs=[selected_exercise_box],
-            )
-
-        gr.Markdown("### Step 2: Upload Video & Analyze")
-        with gr.Row():
-            with gr.Column(scale=1):
-                video_input = gr.Video(label="Upload Workout Video (.mp4 / .mov / .avi)")
-                quality_radio = gr.Radio(
-                    choices=["Fast (MediaPipe Full)", "Best Accuracy (MediaPipe Heavy)"],
-                    value="Fast (MediaPipe Full)",
-                    label="Pose Detection Quality",
+            with gr.Tab("Live Stream (Real-Time)"):
+                with gr.Row():
+                    with gr.Column(scale=1):
+                        s_video_in = gr.Video(label="Upload Workout Video (.mp4 / .mov / .avi)")
+                        s_quality = gr.Radio(
+                            choices=["Fast (MediaPipe Full)", "Best Accuracy (MediaPipe Heavy)"],
+                            value="Fast (MediaPipe Full)",
+                            label="Pose Detection Quality",
+                        )
+                        s_conf = gr.Slider(0, 90, value=50, step=5, label="Confidence Threshold (%)")
+                        s_btn = gr.Button("Start Live Stream", variant="primary", size="lg")
+                    with gr.Column(scale=1):
+                        s_status = gr.Markdown("### Upload a video and click **Start Live Stream**")
+                        s_frame_out = gr.Image(label="Real-Time Pose, Exercise & Reps Preview")
+                s_btn.click(
+                    fn=stream_video,
+                    inputs=[s_video_in, s_quality, s_conf],
+                    outputs=[s_frame_out, s_status],
                 )
-                conf_slider = gr.Slider(
-                    minimum=0,
-                    maximum=90,
-                    value=50,
-                    step=5,
-                    label="Confidence Threshold (%) — Ignore guesses below this %",
-                )
-                analyze_btn = gr.Button("Analyze Video", variant="primary", size="lg")
-                video_output = gr.Video(label="Annotated Output Video (Live Exercise + Reps Overlay)")
 
-            with gr.Column(scale=1):
-                result_headline = gr.Markdown("### Upload a video and click **Analyze Video**")
-                timeline_output = gr.Dataframe(
-                    headers=["Start", "End", "Exercise", "Reps", "Avg Conf"],
-                    label="Exercise Timeline (Detects Switches)",
+            with gr.Tab("Full Analysis (Categorized + Downloadable MP4)"):
+                gr.Markdown("### Step 1: Select Exercise (Categorized)")
+                selected_exercise_box = gr.Textbox(
+                    label="Selected Exercise",
+                    value="",
                     interactive=False,
+                    placeholder="Choose an exercise from any category tab below...",
                 )
-                top5_output = gr.Label(num_top_classes=5, label="Overall Top-5 Consensus")
-                stats_output = gr.Markdown("")
+
+                category_radios = []
+                with gr.Tabs():
+                    for cat_name, items in categorized_exercises.items():
+                        with gr.Tab(f"{cat_name} ({len(items)})"):
+                            radio = gr.Radio(
+                                choices=items,
+                                value=None,
+                                label=f"{cat_name} Exercises",
+                                interactive=True,
+                            )
+                            category_radios.append(radio)
+
+                for radio in category_radios:
+                    radio.change(
+                        fn=lambda val: val or "",
+                        inputs=[radio],
+                        outputs=[selected_exercise_box],
+                    )
+
+                gr.Markdown("### Step 2: Upload Video & Analyze")
+                with gr.Row():
+                    with gr.Column(scale=1):
+                        video_input = gr.Video(label="Upload Workout Video (.mp4 / .mov / .avi)")
+                        quality_radio = gr.Radio(
+                            choices=["Fast (MediaPipe Full)", "Best Accuracy (MediaPipe Heavy)"],
+                            value="Fast (MediaPipe Full)",
+                            label="Pose Detection Quality",
+                        )
+                        conf_slider = gr.Slider(
+                            minimum=0,
+                            maximum=90,
+                            value=50,
+                            step=5,
+                            label="Confidence Threshold (%) — Ignore guesses below this %",
+                        )
+                        analyze_btn = gr.Button("Analyze Video", variant="primary", size="lg")
+                        video_output = gr.Video(label="Annotated Output Video (H.264 MP4 — Works on Phone & WhatsApp)")
+
+                    with gr.Column(scale=1):
+                        result_headline = gr.Markdown("### Upload a video and click **Analyze Video**")
+                        timeline_output = gr.Dataframe(
+                            headers=["Start", "End", "Exercise", "Reps", "Avg Conf"],
+                            label="Exercise Timeline (Detects Switches)",
+                            interactive=False,
+                        )
+                        top5_output = gr.Label(num_top_classes=5, label="Overall Top-5 Consensus")
+                        stats_output = gr.Markdown("")
+
+                analyze_btn.click(
+                    fn=predict_video,
+                    inputs=[video_input, quality_radio, conf_slider, selected_exercise_box],
+                    outputs=[video_output, result_headline, top5_output, timeline_output, stats_output],
+                )
 
         with gr.Accordion("Supported Exercises (22)", open=False):
             gr.Markdown(exercises_md)
-
-        analyze_btn.click(
-            fn=predict_video,
-            inputs=[video_input, quality_radio, conf_slider, selected_exercise_box],
-            outputs=[video_output, result_headline, top5_output, timeline_output, stats_output],
-        )
 
     return demo
 
