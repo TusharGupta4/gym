@@ -384,7 +384,7 @@ def render_annotated_video(
             "-c:v", "libx264",
             "-pix_fmt", "yuv420p",
             "-movflags", "+faststart",
-            "-preset", "fast",
+            "-preset", "ultrafast",
             "-crf", "23",
             out_path,
         ]
@@ -584,6 +584,8 @@ def stream_video(video_path: str, model_quality: str, conf_threshold_pct: float)
     prob_buf: deque = deque(maxlen=5)
     cur_label = "Detecting..."
     cur_raw_label = ""
+    pending_raw_label = ""
+    pending_count = 0
     cur_conf = 0.0
     cur_reps = 0
     cur_hold_s = 0.0
@@ -598,17 +600,7 @@ def stream_video(video_path: str, model_quality: str, conf_threshold_pct: float)
 
     t0 = time.perf_counter()
     try:
-        while True:
-            elapsed = time.perf_counter() - t0
-            target_idx = int(elapsed * fps)
-            if total_frames > 0 and target_idx >= total_frames:
-                break
-
-            while cur_frame_idx < target_idx:
-                if not cap.grab():
-                    return
-                cur_frame_idx += 1
-
+        while cap.isOpened():
             ok, frame = cap.read()
             if not ok:
                 break
@@ -743,6 +735,8 @@ def stream_webcam(model_quality: str, conf_threshold_pct: float, max_seconds: fl
     prob_buf: deque = deque(maxlen=5)
     cur_label = "Detecting..."
     cur_raw_label = ""
+    pending_raw_label = ""
+    pending_count = 0
     cur_conf = 0.0
     cur_reps = 0
     cur_hold_s = 0.0
@@ -803,15 +797,35 @@ def stream_webcam(model_quality: str, conf_threshold_pct: float, max_seconds: fl
                 best_i = int(np.argmax(avg_p))
                 cur_conf = float(avg_p[best_i])
                 new_raw = "Uncertain" if cur_conf < conf_threshold else ACTIONS[best_i]
-                if new_raw != cur_raw_label:
-                    prev_raw = cur_raw_label
+                if new_raw == "Uncertain":
+                    # Do NOT wipe out current reps/buffer on brief uncertain dips
+                    pending_raw_label = ""
+                    pending_count = 0
+                elif cur_raw_label == "":
+                    # First confident detection: keep full buffer so rep #1 isn't lost
                     cur_raw_label = new_raw
-                    cur_label = "Uncertain" if new_raw == "Uncertain" else format_exercise_name(new_raw)
-                    if prev_raw not in ("", "Uncertain"):
+                    cur_label = format_exercise_name(new_raw)
+                    pending_raw_label = ""
+                    pending_count = 0
+                elif new_raw != cur_raw_label:
+                    # Require 3 consecutive updates before switching exercise & resetting reps
+                    if new_raw == pending_raw_label:
+                        pending_count += 1
+                    else:
+                        pending_raw_label = new_raw
+                        pending_count = 1
+                    if pending_count >= 3:
+                        cur_raw_label = new_raw
+                        cur_label = format_exercise_name(new_raw)
                         seg_world_rows = seg_world_rows[-min(len(seg_world_rows), 8):]
                         seg_start_t = time.perf_counter()
-                    cur_reps = 0
-                    cur_hold_s = 0.0
+                        cur_reps = 0
+                        cur_hold_s = 0.0
+                        pending_raw_label = ""
+                        pending_count = 0
+                else:
+                    pending_raw_label = ""
+                    pending_count = 0
 
                 if cur_raw_label not in ("", "Uncertain") and len(seg_world_rows) >= 6:
                     elapsed_seg = max(0.2, time.perf_counter() - seg_start_t)
@@ -845,6 +859,249 @@ def stream_webcam(model_quality: str, conf_threshold_pct: float, max_seconds: fl
     finally:
         detector.close()
         cap.release()
+
+
+def run_combined(
+    video_path: str,
+    model_quality: str,
+    conf_threshold_pct: float,
+    selected_exercise: str = "",
+):
+    """Single-pass Run button: streams live preview first, then outputs full report + H.264 MP4."""
+    if not video_path:
+        yield None, None, "Please upload a video first.", [], "No video provided."
+        return
+
+    import time
+    import mediapipe as mp
+    from collections import deque
+    from mediapipe.tasks import python as mp_python
+    from mediapipe.tasks.python import vision as mp_vision
+    from src.data.extractor import _ensure_task_model, _interpolate_missing_coords
+
+    complexity = 2 if "Heavy" in model_quality else 1
+    conf_threshold = float(conf_threshold_pct) / 100.0
+    model, feat_dim = load_model()
+    norm_path = PROJECT_ROOT / "artifacts" / "reference" / "seed42" / "normalization_mix_v2.npz"
+    stats = np.load(norm_path)
+    mean_v, std_v = stats["mean"], stats["std"]
+
+    cap = cv2.VideoCapture(video_path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 640
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
+    disp_w = min(640, width)
+    disp_h = max(1, int(round(height * (disp_w / width))))
+
+    task_path = _ensure_task_model(model_complexity=complexity)
+    options = mp_vision.PoseLandmarkerOptions(
+        base_options=mp_python.BaseOptions(model_asset_path=task_path),
+        output_segmentation_masks=False,
+        min_pose_detection_confidence=0.5,
+        min_tracking_confidence=0.5,
+        running_mode=mp_vision.RunningMode.VIDEO,
+    )
+    detector = mp_vision.PoseLandmarker.create_from_options(options)
+
+    col_names = ["Frame"]
+    row_cols = []
+    for pt in RAW_POINTS_33:
+        col_names.extend([f"{pt}_x", f"{pt}_y", f"{pt}_z", f"{pt}_visibility"])
+        row_cols.extend([f"{pt}_x", f"{pt}_y", f"{pt}_z", f"{pt}_visibility"])
+
+    img_records: List[List[float]] = []
+    world_records: List[List[float]] = []
+    world_buf: deque = deque(maxlen=SEQ_LEN)
+    seg_world_rows: List[List[float]] = []
+    prob_buf: deque = deque(maxlen=5)
+    cur_label = "Detecting..."
+    cur_raw_label = ""
+    pending_raw_label = ""
+    pending_count = 0
+    cur_conf = 0.0
+    cur_reps = 0
+    cur_hold_s = 0.0
+    seg_start_t = time.perf_counter()
+    frame_idx = 0
+    last_ts_ms = -1
+
+    try:
+        while cap.isOpened():
+            ok, frame = cap.read()
+            if not ok:
+                break
+            frame_idx += 1
+
+            disp = frame
+            if width > disp_w:
+                disp = cv2.resize(frame, (disp_w, disp_h), interpolation=cv2.INTER_AREA)
+
+            rgb = cv2.cvtColor(disp, cv2.COLOR_BGR2RGB)
+            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+            ts_ms = int(frame_idx * 1000.0 / fps)
+            if ts_ms <= last_ts_ms:
+                ts_ms = last_ts_ms + 1
+            last_ts_ms = ts_ms
+            res = detector.detect_for_video(mp_img, ts_ms)
+
+            lm_px = []
+            img_row = [frame_idx]
+            if res.pose_landmarks and len(res.pose_landmarks) > 0:
+                for idx_pt, lm in enumerate(res.pose_landmarks[0]):
+                    vis = 1.0 if lm.visibility is None else float(lm.visibility)
+                    img_row.extend([float(lm.x), float(lm.y), float(lm.z), vis])
+                    lm_px.append((idx_pt, int(lm.x * disp_w), int(lm.y * disp_h)))
+            else:
+                img_row.extend([0.0] * (len(RAW_POINTS_33) * 4))
+            img_records.append(img_row)
+
+            w_row_no_frame = []
+            w_row = [frame_idx]
+            if res.pose_world_landmarks and len(res.pose_world_landmarks) > 0:
+                for lm in res.pose_world_landmarks[0]:
+                    vis = 1.0 if lm.visibility is None else float(lm.visibility)
+                    vals = [float(lm.x), float(lm.y), float(lm.z), vis]
+                    w_row_no_frame.extend(vals)
+                    w_row.extend(vals)
+                world_buf.append(w_row_no_frame)
+                seg_world_rows.append(w_row_no_frame)
+            else:
+                w_row.extend([0.0] * (len(RAW_POINTS_33) * 4))
+            world_records.append(w_row)
+
+            # Classify every 4 frames once buffer hits SEQ_LEN
+            if len(world_buf) == SEQ_LEN and frame_idx % 4 == 0:
+                df_w_buf = pd.DataFrame(list(world_buf), columns=row_cols)
+                feats = extract_features_by_method(df_w_buf, method=FEATURE_METHOD)
+                feats = np.nan_to_num(feats, nan=0.0, posinf=0.0, neginf=0.0)
+                feats = ((feats - mean_v) / std_v).astype(np.float32)
+                with torch.no_grad():
+                    x = torch.from_numpy(feats[np.newaxis, :, :]).to(DEVICE)
+                    p = torch.softmax(model(x), dim=-1).cpu().numpy()[0]
+                prob_buf.append(p)
+                avg_p = np.mean(list(prob_buf), axis=0)
+                best_i = int(np.argmax(avg_p))
+                cur_conf = float(avg_p[best_i])
+                new_raw = "Uncertain" if cur_conf < conf_threshold else ACTIONS[best_i]
+                if new_raw == "Uncertain":
+                    # Do NOT wipe out current reps/buffer on brief uncertain dips
+                    pending_raw_label = ""
+                    pending_count = 0
+                elif cur_raw_label == "":
+                    # First confident detection: keep full buffer so rep #1 isn't lost
+                    cur_raw_label = new_raw
+                    cur_label = format_exercise_name(new_raw)
+                    pending_raw_label = ""
+                    pending_count = 0
+                elif new_raw != cur_raw_label:
+                    # Require 3 consecutive updates before switching exercise & resetting reps
+                    if new_raw == pending_raw_label:
+                        pending_count += 1
+                    else:
+                        pending_raw_label = new_raw
+                        pending_count = 1
+                    if pending_count >= 3:
+                        cur_raw_label = new_raw
+                        cur_label = format_exercise_name(new_raw)
+                        seg_world_rows = seg_world_rows[-min(len(seg_world_rows), 8):]
+                        seg_start_t = time.perf_counter()
+                        cur_reps = 0
+                        cur_hold_s = 0.0
+                        pending_raw_label = ""
+                        pending_count = 0
+                else:
+                    pending_raw_label = ""
+                    pending_count = 0
+
+                if cur_raw_label not in ("", "Uncertain") and len(seg_world_rows) >= 6:
+                    df_seg = pd.DataFrame(seg_world_rows, columns=row_cols)
+                    rep_res = count_segment_reps(df_seg, cur_raw_label, fps=fps)
+                    cur_reps = int(rep_res["reps"])
+                    cur_hold_s = float(rep_res["hold_seconds"])
+
+            # Draw live skeleton + overlay bar
+            for a_idx, b_idx in POSE_CONNECTIONS_33:
+                if a_idx < len(lm_px) and b_idx < len(lm_px):
+                    _, ax, ay = lm_px[a_idx]
+                    _, bx, by = lm_px[b_idx]
+                    if (ax > 0 or ay > 0) and (bx > 0 or by > 0):
+                        cv2.line(disp, (ax, ay), (bx, by), (80, 230, 140), 2, cv2.LINE_AA)
+            for _, px, py in lm_px:
+                if px > 0 or py > 0:
+                    cv2.circle(disp, (px, py), 3, (255, 255, 255), -1, cv2.LINE_AA)
+                    cv2.circle(disp, (px, py), 2, (0, 180, 255), -1, cv2.LINE_AA)
+
+            rep_txt = f"Hold: {cur_hold_s:.1f}s" if cur_hold_s > 0.0 else f"Reps: {cur_reps}"
+            bar_h = min(68, max(52, int(disp_h * 0.16)))
+            overlay = disp.copy()
+            cv2.rectangle(overlay, (0, 0), (disp_w, bar_h), (20, 24, 33), -1)
+            cv2.addWeighted(overlay, 0.72, disp, 0.28, 0, disp)
+            cv2.putText(disp, f"{cur_label}  ({cur_conf * 100:.0f}%)", (12, int(bar_h * 0.44)), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (80, 230, 140), 2, cv2.LINE_AA)
+            cv2.putText(disp, rep_txt, (12, int(bar_h * 0.84)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (235, 238, 245), 1, cv2.LINE_AA)
+
+            if frame_idx % 3 == 0:
+                status = f"### Live: **{cur_label}** ({cur_conf * 100:.1f}%) | **{rep_txt}** — `{frame_idx / fps:.1f}s`"
+                yield cv2.cvtColor(disp, cv2.COLOR_BGR2RGB), None, status, [], "*Streaming live preview...*"
+    finally:
+        detector.close()
+        cap.release()
+
+    total_frames = len(img_records)
+    if total_frames == 0:
+        yield None, None, "Could not read any frames from the video.", [], "0 frames read."
+        return
+
+    # Full post-pass using the exact same landmarks (zero duplicate MediaPipe work!)
+    yield None, None, "### Finalizing timeline, reps & H.264 MP4...", [], "Rendering annotated H.264 MP4..."
+
+    max_gap_frames = max(1, int(round(0.5 * fps)))
+    df_img = _interpolate_missing_coords(pd.DataFrame(img_records, columns=col_names), max_gap_frames=max_gap_frames)
+    df_world = _interpolate_missing_coords(pd.DataFrame(world_records, columns=col_names), max_gap_frames=max_gap_frames)
+
+    vis_cols = [c for c in df_img.columns if c.endswith("_visibility")]
+    detected_frames = int((df_img[vis_cols].mean(axis=1) > 0.05).sum()) if vis_cols else total_frames
+    detect_pct = (detected_frames / total_frames) * 100.0
+
+    features = extract_features_by_method(df_world, method=FEATURE_METHOD)
+    features = np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0)
+    features = ((features - mean_v) / std_v).astype(np.float32)
+
+    windows, spans = make_sliding_windows(features, seq_len=SEQ_LEN, stride=DEFAULT_STRIDE)
+    with torch.no_grad():
+        probs = torch.softmax(model(torch.from_numpy(windows).to(DEVICE)), dim=-1).cpu().numpy()
+
+    win_labels, win_confs = smooth_probabilities_centered(probs, k=SMOOTH_WINDOW, conf_threshold=conf_threshold)
+    frame_labels, frame_confs = build_frame_predictions(total_frames, spans, win_labels, win_confs)
+    frame_labels = merge_short_segments(frame_labels, fps=fps, min_sec=MIN_SEGMENT_SEC)
+
+    out_video, timeline_rows, total_reps, feedback_tips = render_annotated_video(
+        video_path, df_img, df_world, frame_labels, frame_confs
+    )
+
+    mean_probs = probs.mean(axis=0)
+    top_indices = np.argsort(mean_probs)[::-1]
+    top_idx = int(top_indices[0])
+    top_label = format_exercise_name(ACTIONS[top_idx])
+    top_conf = float(mean_probs[top_idx]) * 100.0
+    top5 = {format_exercise_name(ACTIONS[int(i)]): float(mean_probs[int(i)]) for i in top_indices[:5]}
+
+    unique_exercises = len({r[2] for r in timeline_rows if r[2] != "Uncertain"})
+    headline = (
+        f"### Primary Exercise: **{top_label}** ({top_conf:.1f}%)\n"
+        f"**Total Reps Counted:** `{total_reps}`  |  **Exercises Detected in Video:** `{unique_exercises}`"
+    )
+    fb_md = "\n".join(f"- {tip}" for tip in feedback_tips) if feedback_tips else "- None"
+    selected_line = f"- **Selected Exercise:** `{selected_exercise}`\n" if selected_exercise else ""
+    details = (
+        f"{selected_line}"
+        f"- **Model:** `SkelGym-Aug Dual-Branch Transformer (mix_v2)`\n"
+        f"- **Confidence Threshold:** `{int(conf_threshold_pct)}%`\n"
+        f"- **Frames Analyzed:** `{total_frames}` (`{detected_frames}` with pose, `{detect_pct:.1f}%`)\n"
+        f"- **Sliding Windows:** `{len(windows)}` (`{SEQ_LEN}` frames/window, stride `{DEFAULT_STRIDE}`)\n"
+        f"- **Device:** `{DEVICE}`\n"
+        f"**Form Feedback Seen:**\n{fb_md}"
+    )
+    yield None, out_video, headline, timeline_rows, details
 
 
 def build_ui() -> gr.Blocks:
@@ -903,31 +1160,23 @@ def build_ui() -> gr.Blocks:
                             step=5,
                             label="Confidence Threshold (%) — Ignore guesses below this %",
                         )
-                        with gr.Row():
-                            stream_btn = gr.Button("Live Preview (1x)", variant="secondary", size="lg")
-                            analyze_btn = gr.Button("Full Analysis (MP4 + Reps)", variant="primary", size="lg")
-                        live_preview = gr.Image(label="Live Preview (1x Real-Time Pose, Exercise & Reps)")
+                        run_btn = gr.Button("Run", variant="primary", size="lg")
+                        live_preview = gr.Image(label="Live Preview (Real-Time Pose, Exercise & Reps)")
                         video_output = gr.Video(label="Annotated Output Video (H.264 MP4 — Works on Phone & WhatsApp)")
 
                     with gr.Column(scale=1):
-                        result_headline = gr.Markdown("### Upload a video and click **Live Preview** or **Full Analysis**")
+                        result_headline = gr.Markdown("### Upload a video and click **Run**")
                         timeline_output = gr.Dataframe(
                             headers=["Start", "End", "Exercise", "Reps", "Avg Conf"],
                             label="Exercise Timeline (Detects Switches)",
                             interactive=False,
                         )
-                        top5_output = gr.Label(num_top_classes=5, label="Overall Top-5 Consensus")
                         stats_output = gr.Markdown("")
 
-                stream_btn.click(
-                    fn=stream_video,
-                    inputs=[video_input, quality_radio, conf_slider],
-                    outputs=[live_preview, result_headline],
-                )
-                analyze_btn.click(
-                    fn=predict_video,
+                run_btn.click(
+                    fn=run_combined,
                     inputs=[video_input, quality_radio, conf_slider, selected_exercise_box],
-                    outputs=[video_output, result_headline, top5_output, timeline_output, stats_output],
+                    outputs=[live_preview, video_output, result_headline, timeline_output, stats_output],
                 )
 
             with gr.Tab("Live Webcam"):
