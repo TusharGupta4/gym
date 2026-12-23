@@ -707,39 +707,159 @@ def stream_video(video_path: str, model_quality: str, conf_threshold_pct: float)
         cap.release()
 
 
+def stream_webcam(model_quality: str, conf_threshold_pct: float, max_seconds: float = 300.0):
+    """Streams live webcam (index 0) with real-time skeleton, exercise & rep count."""
+    import time
+    import mediapipe as mp
+    from collections import deque
+    from src.data.extractor import _ensure_task_model
+
+    complexity = 2 if "Heavy" in model_quality else 1
+    conf_threshold = float(conf_threshold_pct) / 100.0
+    model, _ = load_model()
+    norm_path = PROJECT_ROOT / "artifacts" / "reference" / "seed42" / "normalization_mix_v2.npz"
+    stats = np.load(norm_path)
+    mean_v, std_v = stats["mean"], stats["std"]
+
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        yield None, "### Could not open webcam (index 0). Make sure no other app is using it."
+        return
+
+    from mediapipe.tasks import python as mp_python
+    from mediapipe.tasks.python import vision as mp_vision
+    task_path = _ensure_task_model(model_complexity=complexity)
+    options = mp_vision.PoseLandmarkerOptions(
+        base_options=mp_python.BaseOptions(model_asset_path=task_path),
+        output_segmentation_masks=False,
+        min_pose_detection_confidence=0.5,
+        min_tracking_confidence=0.5,
+        running_mode=mp_vision.RunningMode.VIDEO,
+    )
+    detector = mp_vision.PoseLandmarker.create_from_options(options)
+
+    world_buf: deque = deque(maxlen=SEQ_LEN)
+    seg_world_rows: List[List[float]] = []
+    prob_buf: deque = deque(maxlen=5)
+    cur_label = "Detecting..."
+    cur_raw_label = ""
+    cur_conf = 0.0
+    cur_reps = 0
+    cur_hold_s = 0.0
+    seg_start_t = time.perf_counter()
+    t0 = time.perf_counter()
+    proc_count = 0
+    last_ts_ms = -1
+
+    col_names = []
+    for pt in RAW_POINTS_33:
+        col_names.extend([f"{pt}_x", f"{pt}_y", f"{pt}_z", f"{pt}_visibility"])
+
+    try:
+        while cap.isOpened() and (time.perf_counter() - t0) < max_seconds:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            proc_count += 1
+            h, w = frame.shape[:2]
+            disp_w = min(640, w)
+            disp_h = max(1, int(round(h * (disp_w / w))))
+            if w > disp_w:
+                frame = cv2.resize(frame, (disp_w, disp_h), interpolation=cv2.INTER_AREA)
+
+            # Mirror for natural selfie webcam feel
+            frame = cv2.flip(frame, 1)
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+            ts_ms = int((time.perf_counter() - t0) * 1000.0)
+            if ts_ms <= last_ts_ms:
+                ts_ms = last_ts_ms + 1
+            last_ts_ms = ts_ms
+            res = detector.detect_for_video(mp_img, ts_ms)
+
+            lm_px = []
+            if res.pose_landmarks and len(res.pose_landmarks) > 0:
+                for idx_pt, lm in enumerate(res.pose_landmarks[0]):
+                    lm_px.append((idx_pt, int(lm.x * disp_w), int(lm.y * disp_h)))
+
+            if res.pose_world_landmarks and len(res.pose_world_landmarks) > 0:
+                row = []
+                for lm in res.pose_world_landmarks[0]:
+                    vis = 1.0 if lm.visibility is None else float(lm.visibility)
+                    row.extend([float(lm.x), float(lm.y), float(lm.z), vis])
+                world_buf.append(row)
+                seg_world_rows.append(row)
+
+            if len(world_buf) == SEQ_LEN and proc_count % 2 == 0:
+                df_w = pd.DataFrame(list(world_buf), columns=col_names)
+                feats = extract_features_by_method(df_w, method=FEATURE_METHOD)
+                feats = np.nan_to_num(feats, nan=0.0, posinf=0.0, neginf=0.0)
+                feats = ((feats - mean_v) / std_v).astype(np.float32)
+                with torch.no_grad():
+                    x = torch.from_numpy(feats[np.newaxis, :, :]).to(DEVICE)
+                    p = torch.softmax(model(x), dim=-1).cpu().numpy()[0]
+                prob_buf.append(p)
+                avg_p = np.mean(list(prob_buf), axis=0)
+                best_i = int(np.argmax(avg_p))
+                cur_conf = float(avg_p[best_i])
+                new_raw = "Uncertain" if cur_conf < conf_threshold else ACTIONS[best_i]
+                if new_raw != cur_raw_label:
+                    prev_raw = cur_raw_label
+                    cur_raw_label = new_raw
+                    cur_label = "Uncertain" if new_raw == "Uncertain" else format_exercise_name(new_raw)
+                    if prev_raw not in ("", "Uncertain"):
+                        seg_world_rows = seg_world_rows[-min(len(seg_world_rows), 8):]
+                        seg_start_t = time.perf_counter()
+                    cur_reps = 0
+                    cur_hold_s = 0.0
+
+                if cur_raw_label not in ("", "Uncertain") and len(seg_world_rows) >= 6:
+                    elapsed_seg = max(0.2, time.perf_counter() - seg_start_t)
+                    eff_fps = len(seg_world_rows) / elapsed_seg
+                    df_seg = pd.DataFrame(seg_world_rows, columns=col_names)
+                    rep_res = count_segment_reps(df_seg, cur_raw_label, fps=eff_fps)
+                    cur_reps = int(rep_res["reps"])
+                    cur_hold_s = float(rep_res["hold_seconds"])
+
+            for a_idx, b_idx in POSE_CONNECTIONS_33:
+                if a_idx < len(lm_px) and b_idx < len(lm_px):
+                    _, ax, ay = lm_px[a_idx]
+                    _, bx, by = lm_px[b_idx]
+                    if (ax > 0 or ay > 0) and (bx > 0 or by > 0):
+                        cv2.line(frame, (ax, ay), (bx, by), (80, 230, 140), 2, cv2.LINE_AA)
+            for _, px, py in lm_px:
+                if px > 0 or py > 0:
+                    cv2.circle(frame, (px, py), 3, (255, 255, 255), -1, cv2.LINE_AA)
+                    cv2.circle(frame, (px, py), 2, (0, 180, 255), -1, cv2.LINE_AA)
+
+            rep_txt = f"Hold: {cur_hold_s:.1f}s" if cur_hold_s > 0.0 else f"Reps: {cur_reps}"
+            bar_h = min(68, max(52, int(disp_h * 0.16)))
+            overlay = frame.copy()
+            cv2.rectangle(overlay, (0, 0), (disp_w, bar_h), (20, 24, 33), -1)
+            cv2.addWeighted(overlay, 0.72, frame, 0.28, 0, frame)
+            cv2.putText(frame, f"{cur_label}  ({cur_conf * 100:.0f}%)", (12, int(bar_h * 0.44)), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (80, 230, 140), 2, cv2.LINE_AA)
+            cv2.putText(frame, rep_txt, (12, int(bar_h * 0.84)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (235, 238, 245), 1, cv2.LINE_AA)
+
+            status = f"### Webcam Live: **{cur_label}** ({cur_conf * 100:.1f}%) | **{rep_txt}**"
+            yield cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), status
+    finally:
+        detector.close()
+        cap.release()
+
+
 def build_ui() -> gr.Blocks:
     exercises_md = ", ".join(f"`{format_exercise_name(e)}`" for e in ACTIONS)
     categorized_exercises = load_categorized_exercises()
 
     with gr.Blocks(title="SkelGym — Exercise & Rep Analyzer") as demo:
         gr.Markdown(
-            "# SkelGym — Video Exercise & Rep Analyzer\n"
-            "Use **Live Stream** to watch your uploaded video analyze in real time (1x speed + live reps), "
-            "or **Full Analysis** to select an exercise category, view the timeline, and download an H.264 `.mp4`."
+            "# SkelGym — Exercise & Rep Analyzer\n"
+            "Use **Video Upload** for categorized selection + live preview + full report (H.264 `.mp4`), "
+            "or **Live Webcam** for real-time camera tracking."
         )
 
         with gr.Tabs():
-            with gr.Tab("Live Stream (Real-Time)"):
-                with gr.Row():
-                    with gr.Column(scale=1):
-                        s_video_in = gr.Video(label="Upload Workout Video (.mp4 / .mov / .avi)")
-                        s_quality = gr.Radio(
-                            choices=["Fast (MediaPipe Full)", "Best Accuracy (MediaPipe Heavy)"],
-                            value="Fast (MediaPipe Full)",
-                            label="Pose Detection Quality",
-                        )
-                        s_conf = gr.Slider(0, 90, value=50, step=5, label="Confidence Threshold (%)")
-                        s_btn = gr.Button("Start Live Stream", variant="primary", size="lg")
-                    with gr.Column(scale=1):
-                        s_status = gr.Markdown("### Upload a video and click **Start Live Stream**")
-                        s_frame_out = gr.Image(label="Real-Time Pose, Exercise & Reps Preview")
-                s_btn.click(
-                    fn=stream_video,
-                    inputs=[s_video_in, s_quality, s_conf],
-                    outputs=[s_frame_out, s_status],
-                )
-
-            with gr.Tab("Full Analysis (Categorized + Downloadable MP4)"):
+            with gr.Tab("Video Upload (Preview + Full Report)"):
                 gr.Markdown("### Step 1: Select Exercise (Categorized)")
                 selected_exercise_box = gr.Textbox(
                     label="Selected Exercise",
@@ -783,11 +903,14 @@ def build_ui() -> gr.Blocks:
                             step=5,
                             label="Confidence Threshold (%) — Ignore guesses below this %",
                         )
-                        analyze_btn = gr.Button("Analyze Video", variant="primary", size="lg")
+                        with gr.Row():
+                            stream_btn = gr.Button("Live Preview (1x)", variant="secondary", size="lg")
+                            analyze_btn = gr.Button("Full Analysis (MP4 + Reps)", variant="primary", size="lg")
+                        live_preview = gr.Image(label="Live Preview (1x Real-Time Pose, Exercise & Reps)")
                         video_output = gr.Video(label="Annotated Output Video (H.264 MP4 — Works on Phone & WhatsApp)")
 
                     with gr.Column(scale=1):
-                        result_headline = gr.Markdown("### Upload a video and click **Analyze Video**")
+                        result_headline = gr.Markdown("### Upload a video and click **Live Preview** or **Full Analysis**")
                         timeline_output = gr.Dataframe(
                             headers=["Start", "End", "Exercise", "Reps", "Avg Conf"],
                             label="Exercise Timeline (Detects Switches)",
@@ -796,11 +919,39 @@ def build_ui() -> gr.Blocks:
                         top5_output = gr.Label(num_top_classes=5, label="Overall Top-5 Consensus")
                         stats_output = gr.Markdown("")
 
+                stream_btn.click(
+                    fn=stream_video,
+                    inputs=[video_input, quality_radio, conf_slider],
+                    outputs=[live_preview, result_headline],
+                )
                 analyze_btn.click(
                     fn=predict_video,
                     inputs=[video_input, quality_radio, conf_slider, selected_exercise_box],
                     outputs=[video_output, result_headline, top5_output, timeline_output, stats_output],
                 )
+
+            with gr.Tab("Live Webcam"):
+                with gr.Row():
+                    with gr.Column(scale=1):
+                        w_quality = gr.Radio(
+                            choices=["Fast (MediaPipe Full)", "Best Accuracy (MediaPipe Heavy)"],
+                            value="Fast (MediaPipe Full)",
+                            label="Pose Detection Quality",
+                        )
+                        w_conf = gr.Slider(0, 90, value=50, step=5, label="Confidence Threshold (%)")
+                        with gr.Row():
+                            w_start = gr.Button("Start Webcam", variant="primary", size="lg")
+                            w_stop = gr.Button("Stop Webcam", variant="stop", size="lg")
+                    with gr.Column(scale=2):
+                        w_status = gr.Markdown("### Click **Start Webcam** to begin real-time tracking")
+                        w_frame = gr.Image(label="Live Webcam Pose, Exercise & Reps")
+
+                w_event = w_start.click(
+                    fn=stream_webcam,
+                    inputs=[w_quality, w_conf],
+                    outputs=[w_frame, w_status],
+                )
+                w_stop.click(fn=None, cancels=[w_event])
 
         with gr.Accordion("Supported Exercises (22)", open=False):
             gr.Markdown(exercises_md)
