@@ -40,7 +40,7 @@ import cv2
 import numpy as np
 import pandas as pd
 import torch
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -315,6 +315,15 @@ def bridge_uncertain_gaps(
     return out
 
 app = FastAPI(title="SkelGym — Real-Time Web App (Port 8000)")
+
+
+@app.on_event("startup")
+def _prewarm_mediapipe_detector():
+    """Pre-warm MediaPipe PoseLandmarker (complexity=1) at startup to avoid first-upload delay."""
+    try:
+        _get_cached_detector(1)
+    except Exception as exc:
+        print(f"[startup] MediaPipe pre-warm skipped: {exc}")
 STATIC_DIR = PROJECT_ROOT / "static"
 STATIC_DIR.mkdir(exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -443,6 +452,243 @@ class RenderFromSessionRequest(BaseModel):
 # --------------------------------------------------------------------------- #
 # Routes
 # --------------------------------------------------------------------------- #
+
+class IncrementalRepCounter:
+    """O(1) per-frame rep counter with 3-frame median filter & occluded-limb filtering."""
+
+    # MediaPipe 33-landmark indices
+    L_SH, R_SH = 11, 12
+    L_EL, R_EL = 13, 14
+    L_WR, R_WR = 15, 16
+    L_HP, R_HP = 23, 24
+    L_KN, R_KN = 25, 26
+    L_AN, R_AN = 27, 28
+
+    FLEXION_EXERCISES = {
+        "barbell biceps curl", "hammer curl", "lat pulldown", "pull up",
+        "t bar row", "leg raises", "chest fly machine",
+    }
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.exercise: str = ""
+        self.reps: int = 0
+        self.state: str = "unknown"
+        self.last_rep_t: float = -10.0
+        self.min_ang: Optional[float] = None
+        self.max_ang: Optional[float] = None
+        self.median_buf: Deque[float] = deque(maxlen=3)
+        self.left_hist: Deque[Tuple[float, float]] = deque(maxlen=8)
+        self.right_hist: Deque[Tuple[float, float]] = deque(maxlen=8)
+
+    @staticmethod
+    def _pt(row: List[float], idx: int) -> Tuple[np.ndarray, float]:
+        base = idx * 4
+        return np.array([row[base], row[base + 1], row[base + 2]], dtype=np.float32), float(row[base + 3])
+
+    @staticmethod
+    def _ang(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
+        ba = a - b
+        bc = c - b
+        denom = max(float(np.linalg.norm(ba) * np.linalg.norm(bc)), 1e-8)
+        cos_v = max(-1.0, min(1.0, float(np.dot(ba, bc) / denom)))
+        return float(np.degrees(np.arccos(cos_v)))
+
+    @staticmethod
+    def _jitter(hist: Deque[Tuple[float, float]]) -> float:
+        if len(hist) < 3:
+            return 0.0
+        vals = [h[0] for h in hist]
+        vis = max(float(np.mean([h[1] for h in hist])), 0.1)
+        var = float(np.var(vals))
+        return var / vis
+
+    def _extract_bilateral(self, row: List[float], l_trip: Tuple[int, int, int], r_trip: Tuple[int, int, int]) -> float:
+        la, lva = self._pt(row, l_trip[0])
+        lb, lvb = self._pt(row, l_trip[1])
+        lc, lvc = self._pt(row, l_trip[2])
+        ra, rva = self._pt(row, r_trip[0])
+        rb, rvb = self._pt(row, r_trip[1])
+        rc, rvc = self._pt(row, r_trip[2])
+
+        l_ang = self._ang(la, lb, lc)
+        r_ang = self._ang(ra, rb, rc)
+        l_vis = min(lva, lvb, lvc)
+        r_vis = min(rva, rvb, rvc)
+
+        self.left_hist.append((l_ang, l_vis))
+        self.right_hist.append((r_ang, r_vis))
+
+        lj = self._jitter(self.left_hist)
+        rj = self._jitter(self.right_hist)
+        if lj > 0 and rj > 0:
+            if lj > 4.0 * rj:
+                return r_ang
+            if rj > 4.0 * lj:
+                return l_ang
+        return r_ang if r_vis > l_vis + 0.15 else (l_ang if l_vis > r_vis + 0.15 else 0.5 * (l_ang + r_ang))
+
+    def update(self, exercise_label: str, row: List[float], t_sec: float) -> int:
+        norm = exercise_label.strip().lower().replace("_", " ")
+        if norm in ("uncertain", "unknown", "", "plank"):
+            return self.reps
+
+        if norm != self.exercise:
+            self.exercise = norm
+            self.state = "unknown"
+            self.min_ang = None
+            self.max_ang = None
+            self.median_buf.clear()
+            self.left_hist.clear()
+            self.right_hist.clear()
+
+        if norm in ("squat", "leg extension"):
+            raw_ang = self._extract_bilateral(row, (self.L_HP, self.L_KN, self.L_AN), (self.R_HP, self.R_KN, self.R_AN))
+        elif norm in ("deadlift", "romanian deadlift", "hip thrust", "leg raises"):
+            raw_ang = self._extract_bilateral(row, (self.L_SH, self.L_HP, self.L_KN), (self.R_SH, self.R_HP, self.R_KN))
+        elif norm in ("lateral raise", "shoulder press"):
+            raw_ang = self._extract_bilateral(row, (self.L_HP, self.L_SH, self.L_EL), (self.R_HP, self.R_SH, self.R_EL))
+        else:
+            raw_ang = self._extract_bilateral(row, (self.L_SH, self.L_EL, self.L_WR), (self.R_SH, self.R_EL, self.R_WR))
+
+        # 3-frame median filter to eliminate 1-frame MediaPipe spikes
+        self.median_buf.append(raw_ang)
+        ang = float(np.median(self.median_buf)) if len(self.median_buf) == 3 else raw_ang
+        sig = -ang if norm in self.FLEXION_EXERCISES else ang
+
+        if self.min_ang is None or sig < self.min_ang:
+            self.min_ang = sig
+        if self.max_ang is None or sig > self.max_ang:
+            self.max_ang = sig
+
+        rng = self.max_ang - self.min_ang
+        if rng < 35.0:
+            return self.reps
+
+        low_thr = self.min_ang + 0.35 * rng
+        high_thr = self.min_ang + 0.65 * rng
+
+        if sig <= low_thr:
+            self.state = "DOWN"
+        elif sig >= high_thr and self.state in ("DOWN", "unknown"):
+            if (t_sec - self.last_rep_t) >= 0.8:
+                self.reps += 1
+                self.last_rep_t = t_sec
+            self.state = "UP"
+
+        return self.reps
+
+
+@app.websocket("/ws/pose")
+async def ws_pose(websocket: WebSocket):
+    """Real-time browser MediaPipe -> WebSocket pose inference & O(1) rep counting."""
+    await websocket.accept()
+    world_buf: Deque[List[float]] = deque(maxlen=SEQ_LEN)
+    seg_world_rows: List[Tuple[List[float], float]] = []
+    was_confirmed = False
+    rep_counter = IncrementalRepCounter()
+    tracker = StableExerciseTracker(
+        conf_thr=DEFAULT_CONF_THRESHOLD,
+        confirm_updates=3,
+        min_confirm_sec=2.0,
+        min_switch_sec=1.5,
+        switch_margin=0.08,
+        min_switch_updates=3,
+        min_switch_conf=0.55,
+    )
+
+    def _reset_state():
+        nonlocal tracker, was_confirmed
+        world_buf.clear()
+        seg_world_rows.clear()
+        was_confirmed = False
+        rep_counter.reset()
+        tracker = StableExerciseTracker(
+            conf_thr=DEFAULT_CONF_THRESHOLD,
+            confirm_updates=3,
+            min_confirm_sec=2.0,
+            min_switch_sec=1.5,
+            switch_margin=0.08,
+            min_switch_updates=3,
+            min_switch_conf=0.55,
+        )
+
+    try:
+        while True:
+            msg = await websocket.receive_json()
+            if msg.get("type") == "reset" or msg.get("reset"):
+                _reset_state()
+                await websocket.send_json({"type": "reset", "ok": True})
+                continue
+
+            lms = msg.get("world_landmarks") or []
+            t_sec = float(msg.get("t_sec") or 0.0)
+
+            if len(lms) == 33 and isinstance(lms[0], dict):
+                row = []
+                for lm in lms:
+                    row.extend([
+                        float(lm.get("x", 0.0)),
+                        float(lm.get("y", 0.0)),
+                        float(lm.get("z", 0.0)),
+                        float(lm.get("visibility", 0.0)),
+                    ])
+            elif len(lms) == 132:
+                row = [float(v) for v in lms]
+            else:
+                await websocket.send_json({
+                    "lbl": format_exercise_name(tracker.cur_raw) if tracker.cur_raw else "Uncertain",
+                    "conf": 0.0,
+                    "reps": rep_counter.reps,
+                    "hold": not tracker.confirmed,
+                    "ok": False,
+                    "t_sec": t_sec,
+                })
+                continue
+
+            world_buf.append(row)
+            seg_world_rows.append((row, t_sec))
+
+            lbl = format_exercise_name(tracker.cur_raw) if tracker.cur_raw else "Uncertain"
+            conf = 0.0
+            hold = not tracker.confirmed
+            ok = False
+
+            if len(world_buf) == SEQ_LEN:
+                probs = _run_model_probs(list(world_buf))
+                switched = tracker.update(probs, t_sec, seg_len=len(seg_world_rows) - 1)
+                lbl = format_exercise_name(tracker.cur_raw) if tracker.cur_raw else "Uncertain"
+                conf = float(tracker.cur_conf)
+                hold = not tracker.confirmed
+                ok = lbl != "Uncertain"
+                if switched:
+                    seg_world_rows = seg_world_rows[tracker.last_switch_seg_idx :]
+                    rep_counter.reset()
+                    if ok:
+                        for r, ts in seg_world_rows:
+                            rep_counter.update(lbl, r, ts)
+                elif not was_confirmed and tracker.confirmed:
+                    rep_counter.reset()
+                    if ok:
+                        for r, ts in seg_world_rows:
+                            rep_counter.update(lbl, r, ts)
+                elif tracker.confirmed and ok:
+                    rep_counter.update(lbl, row, t_sec)
+                was_confirmed = tracker.confirmed
+
+            await websocket.send_json({
+                "lbl": lbl,
+                "conf": round(float(conf), 4),
+                "reps": int(rep_counter.reps),
+                "hold": bool(hold),
+                "ok": bool(ok),
+                "t_sec": round(t_sec, 3),
+            })
+    except WebSocketDisconnect:
+        return
+
 
 @app.get("/")
 def index():

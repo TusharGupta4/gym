@@ -701,6 +701,120 @@
       uploadStatus.textContent = "Playing at 1× speed — background AI analysis running...";
       resultHeadline.innerHTML = "Playing live at <strong>1× speed</strong> — syncing AI results in background...";
 
+      // Browser-side MediaPipe Lite + WebSocket (/ws/pose) — zero video upload!
+      clearUploadVisuals();
+      progressWrap.classList.add("hidden");
+      mp4Card.classList.add("hidden");
+      runBtn.disabled = true;
+      runBtn.textContent = "Loading MediaPipe...";
+      uploadStatus.className = "status-note warn";
+      uploadStatus.textContent = "Loading browser MediaPipe Lite & connecting WebSocket...";
+      resultHeadline.innerHTML = "Initializing <strong>browser MediaPipe Lite</strong> + WebSocket...";
+
+      try {
+        if (!visionFileset) {
+          visionFileset = await FilesetResolver.forVisionTasks(
+            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+          );
+        }
+        if (!window._uploadLandmarker) {
+          const liteBuf = await getCachedModelBuffer(MODEL_URLS.lite);
+          try {
+            window._uploadLandmarker = await PoseLandmarker.createFromOptions(visionFileset, {
+              baseOptions: { modelAssetBuffer: liteBuf, delegate: "GPU" },
+              runningMode: "VIDEO", numPoses: 1,
+            });
+          } catch (_e) {
+            const cpuBuf = await getCachedModelBuffer(MODEL_URLS.lite);
+            window._uploadLandmarker = await PoseLandmarker.createFromOptions(visionFileset, {
+              baseOptions: { modelAssetBuffer: cpuBuf, delegate: "CPU" },
+              runningMode: "VIDEO", numPoses: 1,
+            });
+          }
+        }
+
+        const wsProto = location.protocol === "https:" ? "wss://" : "ws://";
+        if (window._uploadWs) { try { window._uploadWs.close(); } catch (_e) {} }
+        const ws = new WebSocket(`${wsProto}${location.host}/ws/pose`);
+        window._uploadWs = ws;
+
+        await new Promise((resolve, reject) => {
+          ws.onopen = resolve;
+          ws.onerror = () => reject(new Error("WebSocket connection failed"));
+        });
+        if (token !== runToken) { ws.close(); return; }
+
+        ws.send(JSON.stringify({ type: "reset" }));
+
+        ws.onmessage = (ev) => {
+          if (token !== runToken) return;
+          const m = JSON.parse(ev.data);
+          if (m.type === "reset") return;
+          const pct = Math.round((m.conf || 0) * 100);
+          uploadHudEx.textContent = m.lbl && m.lbl !== "Uncertain" ? `${m.lbl} (${pct}%)` : "Uncertain";
+          uploadHudReps.textContent = `Reps: ${m.reps || 0}`;
+          uploadHudBadge.textContent = m.hold ? "CHECKING" : "LIVE";
+          uploadHudBadge.className = m.hold ? "hud-badge warn" : "hud-badge live";
+          resultHeadline.innerHTML = `<strong>${m.lbl || "Uncertain"}</strong> (${pct}%) — Reps: <strong>${m.reps || 0}</strong>`;
+        };
+
+        const uploadDrawer = new DrawingUtils(uploadCtx);
+        let lastTsMs = -1;
+        runBtn.disabled = false;
+        runBtn.textContent = "Restart Analysis";
+        uploadStatus.className = "status-note ok";
+        uploadStatus.textContent = "Zero-upload real-time sync active (Browser MediaPipe Lite + WebSocket).";
+
+        uploadVideo.currentTime = 0;
+        uploadVideo.playbackRate = 1.0;
+        await uploadVideo.play().catch(() => {});
+
+        const processFrame = () => {
+          if (token !== runToken || !window._uploadWs || window._uploadWs !== ws) return;
+          if (!uploadVideo.paused && !uploadVideo.ended && uploadVideo.readyState >= 2) {
+            const vw = uploadVideo.videoWidth || 1280;
+            const vh = uploadVideo.videoHeight || 720;
+            if (uploadCanvas.width !== vw || uploadCanvas.height !== vh) {
+              uploadCanvas.width = vw;
+              uploadCanvas.height = vh;
+            }
+            const nowMs = Math.max(lastTsMs + 1, Math.round(uploadVideo.currentTime * 1000));
+            lastTsMs = nowMs;
+            const res = window._uploadLandmarker.detectForVideo(uploadVideo, nowMs);
+            uploadCtx.clearRect(0, 0, vw, vh);
+            if (res.landmarks && res.landmarks.length > 0) {
+              uploadDrawer.drawConnectors(res.landmarks[0], PoseLandmarker.POSE_CONNECTIONS, { color: "#50e68c", lineWidth: 2.5 });
+              uploadDrawer.drawLandmarks(res.landmarks[0], { color: "#ff7850", radius: 3 });
+            }
+            if (res.worldLandmarks && res.worldLandmarks.length > 0 && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({
+                world_landmarks: res.worldLandmarks[0],
+                t_sec: uploadVideo.currentTime,
+                fps: videoFps || 30.0,
+              }));
+            }
+          }
+          if ("requestVideoFrameCallback" in uploadVideo) {
+            uploadVideo.requestVideoFrameCallback(processFrame);
+          } else {
+            requestAnimationFrame(processFrame);
+          }
+        };
+
+        if ("requestVideoFrameCallback" in uploadVideo) {
+          uploadVideo.requestVideoFrameCallback(processFrame);
+        } else {
+          requestAnimationFrame(processFrame);
+        }
+        return;
+      } catch (err) {
+        uploadStatus.className = "status-note err";
+        uploadStatus.textContent = `Error: ${err.message}`;
+        runBtn.disabled = false;
+        runBtn.textContent = "Analyze Video";
+        return;
+      }
+
       const fd = new FormData();
       fd.append("session_id", sid);
       fd.append("model_quality", uploadQuality);
@@ -836,6 +950,41 @@
     let webcamStartMs = 0;
     let lastWebcamTsMs = -1;
 
+    const MEDIAPIPE_CACHE_NAME = "skelgym-mediapipe-v1";
+
+    async function cachedFetch(url) {
+      if (!("caches" in window)) return fetch(url);
+      const cache = await caches.open(MEDIAPIPE_CACHE_NAME);
+      let resp = await cache.match(url);
+      if (!resp) {
+        resp = await fetch(url);
+        if (resp.ok) cache.put(url, resp.clone());
+      }
+      return resp;
+    }
+
+    async function getCachedModelBuffer(url) {
+      const resp = await cachedFetch(url);
+      return new Uint8Array(await resp.arrayBuffer());
+    }
+
+    // Cache MediaPipe WASM assets in Cache API so page refreshes don't re-download them
+    if ("caches" in window) {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : (input && input.url) || "";
+        if (url.includes("@mediapipe/tasks-vision") && url.includes("/wasm/")) {
+          const cache = await caches.open(MEDIAPIPE_CACHE_NAME);
+          const hit = await cache.match(url);
+          if (hit) return hit;
+          const resp = await origFetch(input, init);
+          if (resp.ok) cache.put(url, resp.clone());
+          return resp;
+        }
+        return origFetch(input, init);
+      };
+    }
+
     async function ensureWebcamLandmarker(quality) {
       if (webcamLandmarker && loadedWebcamQuality === quality) return webcamLandmarker;
       webcamStatus.innerHTML = `Loading MediaPipe (${quality.toUpperCase()}) for webcam...`;
@@ -845,14 +994,16 @@
         );
       }
       if (webcamLandmarker) { webcamLandmarker.close(); webcamLandmarker = null; }
+      const modelBuffer = await getCachedModelBuffer(MODEL_URLS[quality]);
       try {
         webcamLandmarker = await PoseLandmarker.createFromOptions(visionFileset, {
-          baseOptions: { modelAssetPath: MODEL_URLS[quality], delegate: "GPU" },
+          baseOptions: { modelAssetBuffer: modelBuffer, delegate: "GPU" },
           runningMode: "VIDEO", numPoses: 1,
         });
       } catch (_e) {
+        const cpuBuffer = await getCachedModelBuffer(MODEL_URLS[quality]);
         webcamLandmarker = await PoseLandmarker.createFromOptions(visionFileset, {
-          baseOptions: { modelAssetPath: MODEL_URLS[quality], delegate: "CPU" },
+          baseOptions: { modelAssetBuffer: cpuBuffer, delegate: "CPU" },
           runningMode: "VIDEO", numPoses: 1,
         });
       }
