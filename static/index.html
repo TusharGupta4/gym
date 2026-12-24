@@ -1,0 +1,974 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SkelGym — Exercise &amp; Rep Analyzer</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --surface: #111827;
+      --surface-2: #1f2937;
+      --border: #374151;
+      --border-soft: #263041;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #f97316;
+      --accent-hover: #ea580c;
+      --accent-soft: rgba(249, 115, 22, 0.14);
+      --green: #50e68c;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --radius: 10px;
+      --font: "Source Sans Pro", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 20px 24px 48px;
+    }
+    .container { max-width: 1400px; margin: 0 auto; }
+
+    h1.app-title { font-size: 1.75rem; font-weight: 700; margin-bottom: 6px; letter-spacing: -0.01em; }
+    p.app-sub { color: #d1d5db; font-size: 0.96rem; margin-bottom: 18px; }
+    p.app-sub strong { color: #fff; }
+    code {
+      font-family: var(--mono);
+      background: #1f2937;
+      border: 1px solid #374151;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 0.85em;
+      color: #e5e7eb;
+    }
+
+    /* Tabs */
+    .tabs-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 9px 14px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color 0.15s, border-color 0.15s;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .cat-tabs-bar { gap: 2px; margin-bottom: 10px; }
+    .cat-tabs-bar .tab-btn { padding: 7px 12px; font-size: 0.86rem; }
+
+    .block {
+      background: var(--surface);
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+    .block-label {
+      display: inline-block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: #d1d5db;
+      margin-bottom: 8px;
+    }
+    .section-title { font-size: 1.08rem; font-weight: 700; margin: 14px 0 8px; color: #f9fafb; }
+
+    .textbox {
+      width: 100%;
+      background: #1f2937;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      color: var(--text);
+      font-size: 0.94rem;
+    }
+    .textbox::placeholder { color: #6b7280; }
+
+    .radio-group { display: flex; flex-wrap: wrap; gap: 8px; }
+    .radio-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: #1f2937;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 0.88rem;
+      color: #e5e7eb;
+      cursor: pointer;
+      user-select: none;
+    }
+    .radio-pill:hover { border-color: #6b7280; }
+    .radio-pill.selected { border-color: var(--accent); background: var(--accent-soft); color: #fff; }
+    .radio-pill input { accent-color: var(--accent); cursor: pointer; margin: 0; }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+    .grid-webcam { display: grid; grid-template-columns: 1fr 2fr; gap: 16px; align-items: start; }
+    @media (max-width: 960px) { .grid-2, .grid-webcam { grid-template-columns: 1fr; } }
+
+    .slider-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .slider-val {
+      background: #1f2937;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 10px;
+      font-size: 0.86rem;
+      font-variant-numeric: tabular-nums;
+      min-width: 48px;
+      text-align: center;
+    }
+    input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+    .btn {
+      width: 100%;
+      border: none;
+      border-radius: 8px;
+      padding: 11px 18px;
+      font-size: 0.96rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, opacity 0.15s;
+    }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-danger:hover { background: var(--danger-hover); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+    .upload-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+    .file-btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: #1f2937; border: 1px dashed #6b7280; color: #f3f4f6;
+      padding: 8px 14px; border-radius: 8px; font-size: 0.88rem; font-weight: 600; cursor: pointer;
+    }
+    .file-btn:hover { border-color: var(--accent); color: #fff; }
+    .file-btn input { display: none; }
+    .file-name { font-size: 0.84rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
+
+    .stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #030712;
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+    .stage.mirrored video, .stage.mirrored canvas { transform: scaleX(-1); }
+    .stage canvas { pointer-events: none; }
+
+    .hud-bar {
+      position: absolute; top: 0; left: 0; right: 0;
+      background: rgba(20, 24, 33, 0.78);
+      backdrop-filter: blur(4px);
+      padding: 8px 14px;
+      pointer-events: none;
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .hud-left .hud-ex { font-size: 1.06rem; font-weight: 700; color: var(--green); line-height: 1.25; }
+    .hud-left .hud-reps { font-size: 0.9rem; color: #ebeef5; }
+    .hud-badge {
+      font-size: 0.74rem; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+      background: rgba(80, 230, 140, 0.14); color: var(--green);
+      border: 1px solid rgba(80, 230, 140, 0.35); white-space: nowrap;
+    }
+    .hud-badge.warn { background: rgba(249, 115, 22, 0.16); color: #fdba74; border-color: rgba(249, 115, 22, 0.4); }
+
+    .empty-hint {
+      position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      color: #6b7280; font-size: 0.92rem; pointer-events: none; text-align: center; padding: 16px;
+    }
+
+    .progress-wrap { height: 6px; background: #1f2937; border-radius: 999px; overflow: hidden; margin-top: 8px; }
+    .progress-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.12s linear; }
+
+    .headline { font-size: 1.08rem; font-weight: 700; color: #f9fafb; margin-bottom: 2px; }
+    .headline .subline { display: block; font-size: 0.94rem; font-weight: 500; color: #e5e7eb; margin-top: 4px; }
+    .details-md { font-size: 0.9rem; color: #d1d5db; line-height: 1.65; }
+    .details-md ul { margin: 6px 0 0 18px; }
+    .details-md li { margin-bottom: 3px; }
+    .details-md strong { color: #f9fafb; }
+
+    table.timeline { width: 100%; border-collapse: collapse; font-size: 0.89rem; }
+    table.timeline th, table.timeline td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--border-soft); }
+    table.timeline th { background: #1f2937; color: #e5e7eb; font-weight: 600; font-size: 0.83rem; }
+    table.timeline tr:last-child td { border-bottom: none; }
+    table.timeline td.empty { text-align: center; color: var(--muted); padding: 18px 10px; }
+
+    .download-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+    a.dl-link {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: #374151; color: #fff; text-decoration: none;
+      padding: 7px 14px; border-radius: 7px; font-size: 0.86rem; font-weight: 600;
+    }
+    a.dl-link:hover { background: #4b5563; }
+
+    details.accordion {
+      background: var(--surface); border: 1px solid var(--border-soft); border-radius: var(--radius);
+      margin-top: 14px; padding: 10px 14px;
+    }
+    details.accordion summary { cursor: pointer; font-weight: 600; font-size: 0.94rem; color: #e5e7eb; user-select: none; }
+    .pill-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+
+    .status-note { font-size: 0.84rem; color: var(--muted); margin-top: 6px; }
+    .status-note.ok { color: var(--green); }
+    .status-note.warn { color: #fdba74; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1 class="app-title">SkelGym — Exercise &amp; Rep Analyzer</h1>
+    <p class="app-sub">
+      Use <strong>Video Upload</strong> for categorized selection + true 1× live preview + exact full report (H.264 <code>.mp4</code>),
+      or <strong>Live Webcam</strong> for real-time camera tracking.
+    </p>
+
+    <div class="tabs-bar">
+      <button class="tab-btn active" data-tab="tab-upload">Video Upload (Preview + Full Report)</button>
+      <button class="tab-btn" data-tab="tab-webcam">Live Webcam</button>
+    </div>
+
+    <!-- TAB 1: Video Upload -->
+    <div class="tab-panel active" id="tab-upload">
+      <div class="section-title">Step 1: Select Exercise (Categorized)</div>
+      <div class="block">
+        <span class="block-label">Selected Exercise</span>
+        <input id="selectedExerciseBox" class="textbox" type="text" readonly placeholder="Choose an exercise from any category tab below..." />
+      </div>
+      <div class="block">
+        <div id="catTabsBar" class="tabs-bar cat-tabs-bar"></div>
+        <div id="catTabsPanels"></div>
+      </div>
+
+      <div class="section-title">Step 2: Upload Video &amp; Analyze</div>
+      <div class="grid-2">
+        <div>
+          <div class="block">
+            <span class="block-label">Upload Workout Video (.mp4 / .mov / .avi)</span>
+            <div class="upload-bar">
+              <label class="file-btn">
+                <span>Choose Video File</span>
+                <input type="file" id="fileInput" accept="video/*" />
+              </label>
+              <span id="fileName" class="file-name">No video selected</span>
+            </div>
+            <div class="stage" id="uploadStage">
+              <video id="uploadVideo" playsinline controls></video>
+              <canvas id="uploadCanvas"></canvas>
+              <div class="empty-hint" id="uploadEmpty">Upload a workout video above.<br />Click <strong>Run</strong> for smooth 1× skeleton, exercise &amp; rep playback.</div>
+              <div class="hud-bar hidden" id="uploadHud">
+                <div class="hud-left">
+                  <div class="hud-ex" id="uploadHudEx">Detecting...</div>
+                  <div class="hud-reps" id="uploadHudReps">Reps: 0</div>
+                </div>
+                <span class="hud-badge" id="uploadHudBadge">READY</span>
+              </div>
+            </div>
+            <div class="progress-wrap hidden" id="progressWrap"><div class="progress-fill" id="progressFill"></div></div>
+            <div class="status-note" id="uploadStatus">Upload a video and click Run.</div>
+          </div>
+
+          <div class="block">
+            <span class="block-label">Pose Detection Quality</span>
+            <div class="radio-group" id="uploadQualityGroup">
+              <label class="radio-pill"><input type="radio" name="uploadQuality" value="lite" /> Ultra Fast (MediaPipe Lite)</label>
+              <label class="radio-pill selected"><input type="radio" name="uploadQuality" value="full" checked /> Fast (MediaPipe Full)</label>
+              <label class="radio-pill"><input type="radio" name="uploadQuality" value="heavy" /> Best Accuracy (MediaPipe Heavy)</label>
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="slider-header">
+              <span class="block-label" style="margin:0;">Confidence Threshold (%) — Ignore guesses below this %</span>
+              <span class="slider-val" id="uploadConfVal">50</span>
+            </div>
+            <input type="range" id="uploadConfSlider" min="0" max="90" step="5" value="50" />
+          </div>
+
+          <button class="btn btn-primary" id="runBtn" style="margin-bottom:12px;">Run</button>
+
+          <div class="block hidden" id="mp4Card">
+            <span class="block-label">Annotated Output Video (H.264 MP4 — Works on Phone &amp; WhatsApp)</span>
+            <div class="stage"><video id="mp4Output" playsinline controls></video></div>
+            <div class="download-row">
+              <span class="status-note ok" id="mp4Status">Ready to download</span>
+              <a class="dl-link hidden" id="mp4DownloadLink" download="skelgym_analyzed.mp4">Download MP4</a>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="block">
+            <div class="headline" id="resultHeadline">Upload a video and click <strong>Run</strong></div>
+          </div>
+          <div class="block" style="padding:0; overflow:hidden;">
+            <div style="padding:10px 14px 6px;"><span class="block-label" style="margin:0;">Exercise Timeline (Detects Switches)</span></div>
+            <table class="timeline">
+              <thead><tr><th>Start</th><th>End</th><th>Exercise</th><th>Reps</th><th>Avg Conf</th></tr></thead>
+              <tbody id="timelineBody"><tr><td colspan="5" class="empty">No analysis yet</td></tr></tbody>
+            </table>
+          </div>
+          <div class="block hidden" id="statsBlock"><div class="details-md" id="statsOutput"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: Live Webcam -->
+    <div class="tab-panel" id="tab-webcam">
+      <div class="grid-webcam">
+        <div>
+          <div class="block">
+            <span class="block-label">Pose Detection Quality</span>
+            <div class="radio-group" id="webcamQualityGroup">
+              <label class="radio-pill"><input type="radio" name="webcamQuality" value="lite" /> Ultra Fast (MediaPipe Lite)</label>
+              <label class="radio-pill selected"><input type="radio" name="webcamQuality" value="full" checked /> Fast (MediaPipe Full)</label>
+              <label class="radio-pill"><input type="radio" name="webcamQuality" value="heavy" /> Best Accuracy (MediaPipe Heavy)</label>
+            </div>
+          </div>
+          <div class="block">
+            <div class="slider-header">
+              <span class="block-label" style="margin:0;">Confidence Threshold (%)</span>
+              <span class="slider-val" id="webcamConfVal">50</span>
+            </div>
+            <input type="range" id="webcamConfSlider" min="0" max="90" step="5" value="50" />
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary" id="startWebcamBtn">Start Webcam</button>
+            <button class="btn btn-danger" id="stopWebcamBtn" disabled>Stop Webcam</button>
+          </div>
+        </div>
+        <div>
+          <div class="block"><div class="headline" id="webcamStatus">Click <strong>Start Webcam</strong> to begin real-time tracking</div></div>
+          <div class="block">
+            <span class="block-label">Live Webcam Pose, Exercise &amp; Reps</span>
+            <div class="stage mirrored">
+              <video id="webcamVideo" playsinline autoplay muted></video>
+              <canvas id="webcamCanvas"></canvas>
+              <div class="empty-hint" id="webcamEmpty">Camera is off</div>
+              <div class="hud-bar hidden" id="webcamHud">
+                <div class="hud-left">
+                  <div class="hud-ex" id="webcamHudEx">Detecting...</div>
+                  <div class="hud-reps" id="webcamHudReps">Reps: 0</div>
+                </div>
+                <span class="hud-badge">LIVE</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <details class="accordion">
+      <summary>Supported Exercises (22)</summary>
+      <div class="pill-list" id="supportedList"></div>
+    </details>
+  </div>
+
+  <script type="module">
+    import { PoseLandmarker, FilesetResolver, DrawingUtils } from
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+    // Exact MediaPipe 33-joint pose connections (matches port 7860 POSE_CONNECTIONS_33)
+    const POSE_EDGES = [
+      [0,1],[1,2],[2,3],[3,7],[0,4],[4,5],[5,6],[6,8],[9,10],
+      [11,12],[11,13],[13,15],[15,17],[17,19],[19,15],[15,21],
+      [12,14],[14,16],[16,18],[18,20],[20,16],[16,22],
+      [11,23],[12,24],[23,24],[23,25],[25,27],[27,29],[29,31],[31,27],
+      [24,26],[26,28],[28,30],[30,32],[32,28]
+    ];
+
+    // DOM refs
+    const uploadVideo = document.getElementById("uploadVideo");
+    const uploadCanvas = document.getElementById("uploadCanvas");
+    const uploadCtx = uploadCanvas.getContext("2d");
+    const uploadEmpty = document.getElementById("uploadEmpty");
+    const uploadHud = document.getElementById("uploadHud");
+    const uploadHudEx = document.getElementById("uploadHudEx");
+    const uploadHudReps = document.getElementById("uploadHudReps");
+    const uploadHudBadge = document.getElementById("uploadHudBadge");
+    const uploadStatus = document.getElementById("uploadStatus");
+    const progressWrap = document.getElementById("progressWrap");
+    const progressFill = document.getElementById("progressFill");
+    const fileInput = document.getElementById("fileInput");
+    const fileNameEl = document.getElementById("fileName");
+    const runBtn = document.getElementById("runBtn");
+    const uploadConfSlider = document.getElementById("uploadConfSlider");
+    const uploadConfVal = document.getElementById("uploadConfVal");
+    const selectedExerciseBox = document.getElementById("selectedExerciseBox");
+    const resultHeadline = document.getElementById("resultHeadline");
+    const timelineBody = document.getElementById("timelineBody");
+    const statsBlock = document.getElementById("statsBlock");
+    const statsOutput = document.getElementById("statsOutput");
+    const mp4Card = document.getElementById("mp4Card");
+    const mp4Output = document.getElementById("mp4Output");
+    const mp4Status = document.getElementById("mp4Status");
+    const mp4DownloadLink = document.getElementById("mp4DownloadLink");
+
+    const webcamVideo = document.getElementById("webcamVideo");
+    const webcamCanvas = document.getElementById("webcamCanvas");
+    const webcamCtx = webcamCanvas.getContext("2d");
+    const webcamEmpty = document.getElementById("webcamEmpty");
+    const webcamHud = document.getElementById("webcamHud");
+    const webcamHudEx = document.getElementById("webcamHudEx");
+    const webcamHudReps = document.getElementById("webcamHudReps");
+    const webcamStatus = document.getElementById("webcamStatus");
+    const webcamConfSlider = document.getElementById("webcamConfSlider");
+    const webcamConfVal = document.getElementById("webcamConfVal");
+    const startWebcamBtn = document.getElementById("startWebcamBtn");
+    const stopWebcamBtn = document.getElementById("stopWebcamBtn");
+
+    uploadConfSlider.oninput = () => uploadConfVal.textContent = uploadConfSlider.value;
+    webcamConfSlider.oninput = () => webcamConfVal.textContent = webcamConfSlider.value;
+
+    // Top-level tabs & radio pills
+    document.querySelectorAll(".tabs-bar:not(.cat-tabs-bar) .tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tabs-bar:not(.cat-tabs-bar) .tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".container > .tab-panel").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(btn.dataset.tab).classList.add("active");
+      });
+    });
+
+    function bindRadioPills(groupEl, onChange) {
+      groupEl.querySelectorAll(".radio-pill").forEach((pill) => {
+        pill.addEventListener("click", () => {
+          groupEl.querySelectorAll(".radio-pill").forEach((p) => p.classList.remove("selected"));
+          pill.classList.add("selected");
+          const input = pill.querySelector("input");
+          input.checked = true;
+          if (onChange) onChange(input.value);
+        });
+      });
+    }
+
+    let uploadQuality = "full";
+    let webcamQuality = "full";
+    bindRadioPills(document.getElementById("uploadQualityGroup"), (val) => { uploadQuality = val; });
+    bindRadioPills(document.getElementById("webcamQualityGroup"), (val) => { webcamQuality = val; });
+
+    async function loadConfig() {
+      const res = await fetch("/api/config");
+      const cfg = await res.json();
+      if (cfg.default_conf_threshold != null) {
+        uploadConfSlider.value = cfg.default_conf_threshold;
+        uploadConfVal.textContent = cfg.default_conf_threshold;
+        webcamConfSlider.value = cfg.default_conf_threshold;
+        webcamConfVal.textContent = cfg.default_conf_threshold;
+      }
+      const catBar = document.getElementById("catTabsBar");
+      const catPanels = document.getElementById("catTabsPanels");
+      catBar.innerHTML = ""; catPanels.innerHTML = "";
+      Object.entries(cfg.categories || {}).forEach(([catName, items], idx) => {
+        const btn = document.createElement("button");
+        btn.className = "tab-btn" + (idx === 0 ? " active" : "");
+        btn.textContent = `${catName} (${items.length})`;
+        const panel = document.createElement("div");
+        panel.className = "tab-panel" + (idx === 0 ? " active" : "");
+        const label = document.createElement("span");
+        label.className = "block-label";
+        label.textContent = `${catName} Exercises`;
+        panel.appendChild(label);
+        const group = document.createElement("div");
+        group.className = "radio-group";
+        items.forEach((name) => {
+          const pill = document.createElement("label");
+          pill.className = "radio-pill";
+          const input = document.createElement("input");
+          input.type = "radio"; input.name = `cat-radio-${idx}`; input.value = name;
+          pill.appendChild(input);
+          pill.appendChild(document.createTextNode(name));
+          pill.addEventListener("click", () => {
+            catPanels.querySelectorAll(".radio-pill").forEach((p) => p.classList.remove("selected"));
+            catPanels.querySelectorAll("input[type=radio]").forEach((r) => { r.checked = false; });
+            input.checked = true; pill.classList.add("selected");
+            selectedExerciseBox.value = name;
+          });
+          group.appendChild(pill);
+        });
+        panel.appendChild(group);
+        btn.addEventListener("click", () => {
+          catBar.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+          catPanels.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+          btn.classList.add("active"); panel.classList.add("active");
+        });
+        catBar.appendChild(btn); catPanels.appendChild(panel);
+      });
+      const sup = document.getElementById("supportedList");
+      sup.innerHTML = "";
+      (cfg.supported_exercises || []).forEach((ex) => {
+        const code = document.createElement("code"); code.textContent = ex; sup.appendChild(code);
+      });
+    }
+    loadConfig().catch(console.error);
+
+    function makeSessionId(prefix) { return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`; }
+    function renderMarkdownSimple(md) {
+      if (!md) return "";
+      const esc = (s) => s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+        .replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>").replace(/`([^`]+)`/g,"<code>$1</code>");
+      let html = "", inList = false;
+      for (const raw of md.split("\n")) {
+        const line = raw.trim(); if (!line) continue;
+        if (line.startsWith("- ")) { if (!inList) { html += "<ul>"; inList = true; } html += `<li>${esc(line.slice(2))}</li>`; }
+        else { if (inList) { html += "</ul>"; inList = false; } html += `<div>${esc(line)}</div>`; }
+      }
+      if (inList) html += "</ul>";
+      return html;
+    }
+    function renderTimeline(rows) {
+      if (!rows || rows.length === 0) {
+        timelineBody.innerHTML = '<tr><td colspan="5" class="empty">Waiting for analysis...</td></tr>';
+        return;
+      }
+      timelineBody.innerHTML = rows.map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td><td><strong>${r[2]}</strong></td><td>${r[3]}</td><td>${r[4]}</td></tr>`).join("");
+    }
+
+    // ------------------------------------------------------------------ //
+    // TAB 1: Video Upload — Exact Python MediaPipe + Silky 1x Replay/Scrub
+    // ------------------------------------------------------------------ //
+    let currentFile = null;
+    let currentSessionId = null;
+    let currentAbort = null;
+    let framesPts = [];       // framesPts[i] = [[x,y], ...33] (exact 7860 landmarks!)
+    let liveMeta = [];        // liveMeta[i]  = { lbl, conf, reps, hold }
+    let finalData = null;     // { frame_labels, frame_confs, frame_reps, frame_hold, ... }
+    let videoFps = 24.0;
+    let totalExpectedFrames = 0;
+    let isStreaming = false;
+    let startedPlaybackForRun = false;
+    let runToken = 0;
+
+    function clearUploadVisuals() {
+      uploadCtx.clearRect(0, 0, uploadCanvas.width, uploadCanvas.height);
+      uploadHudEx.textContent = currentFile ? "Analyzing..." : "Upload a video";
+      uploadHudReps.textContent = "Reps: 0";
+      uploadHudBadge.textContent = "READY";
+      uploadHudBadge.className = "hud-badge";
+      progressFill.style.width = "0%";
+      timelineBody.innerHTML = '<tr><td colspan="5" class="empty">No analysis yet</td></tr>';
+      statsBlock.classList.add("hidden");
+      statsOutput.innerHTML = "";
+      mp4Card.classList.add("hidden");
+      if (mp4Output.src) { mp4Output.removeAttribute("src"); mp4Output.load(); }
+    }
+
+    function drawPtsOnContainCanvas(pts) {
+      const vw = uploadVideo.videoWidth || 1280;
+      const vh = uploadVideo.videoHeight || 720;
+      if (uploadCanvas.width !== vw || uploadCanvas.height !== vh) {
+        uploadCanvas.width = vw;
+        uploadCanvas.height = vh;
+      }
+      uploadCtx.clearRect(0, 0, vw, vh);
+      if (!pts || pts.length < 33) return;
+
+      uploadCtx.strokeStyle = "#50e68c";
+      uploadCtx.lineWidth = Math.max(2, vw / 420);
+      uploadCtx.lineCap = "round";
+      uploadCtx.beginPath();
+      for (const [a, b] of POSE_EDGES) {
+        const pa = pts[a], pb = pts[b];
+        if (!pa || !pb) continue;
+        if ((pa[0] > 0 || pa[1] > 0) && (pb[0] > 0 || pb[1] > 0)) {
+          uploadCtx.moveTo(pa[0] * vw, pa[1] * vh);
+          uploadCtx.lineTo(pb[0] * vw, pb[1] * vh);
+        }
+      }
+      uploadCtx.stroke();
+
+      const r = Math.max(2.5, vw / 320);
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (!p || (p[0] === 0 && p[1] === 0)) continue;
+        uploadCtx.beginPath();
+        uploadCtx.arc(p[0] * vw, p[1] * vh, r + 1.2, 0, Math.PI * 2);
+        uploadCtx.fillStyle = "#ffffff";
+        uploadCtx.fill();
+        uploadCtx.beginPath();
+        uploadCtx.arc(p[0] * vw, p[1] * vh, r * 0.65, 0, Math.PI * 2);
+        uploadCtx.fillStyle = "#00b4ff";
+        uploadCtx.fill();
+      }
+    }
+
+    // Independent playback: NEVER pause the video for AI.
+    // Just render the latest available synced pose for the current timestamp!
+    function syncOverlayLoop() {
+      if (currentFile && uploadVideo.readyState >= 2) {
+        if (framesPts.length > 0) {
+          const idx = Math.max(0, Math.min(framesPts.length - 1, Math.floor(uploadVideo.currentTime * videoFps)));
+          drawPtsOnContainCanvas(framesPts[idx]);
+
+          if (finalData && idx < finalData.frame_labels.length) {
+            const lbl = finalData.frame_labels[idx];
+            const conf = finalData.frame_confs[idx];
+            const hold = finalData.frame_hold[idx];
+            const reps = finalData.frame_reps[idx];
+            uploadHudEx.textContent = `${lbl} (${conf.toFixed(0)}%)`;
+            uploadHudReps.textContent = hold > 0 ? `Hold: ${hold.toFixed(1)}s` : `Reps: ${reps}`;
+            uploadHudBadge.textContent = lbl === "Uncertain" ? "Low Conf" : "1× SYNCED";
+            uploadHudBadge.className = lbl === "Uncertain" ? "hud-badge warn" : "hud-badge";
+          } else if (liveMeta[idx]) {
+            const m = liveMeta[idx];
+            uploadHudEx.textContent = m.lbl === "Detecting..." ? "Detecting..." : `${m.lbl} (${m.conf.toFixed(0)}%)`;
+            uploadHudReps.textContent = m.hold > 0 ? `Hold: ${m.hold.toFixed(1)}s` : `Reps: ${m.reps}`;
+            if (m.lbl === "Uncertain" || m.lbl === "Detecting...") {
+              uploadHudBadge.textContent = m.lbl === "Uncertain" ? "Low Conf" : "DETECTING";
+              uploadHudBadge.className = "hud-badge warn";
+            } else if (!m.ok) {
+              uploadHudBadge.textContent = "CHECKING";
+              uploadHudBadge.className = "hud-badge warn";
+            } else {
+              uploadHudBadge.textContent = "LIVE";
+              uploadHudBadge.className = "hud-badge";
+            }
+          }
+        }
+      }
+      requestAnimationFrame(syncOverlayLoop);
+    }
+    requestAnimationFrame(syncOverlayLoop);
+
+    fileInput.onchange = (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      if (currentAbort) { currentAbort.abort(); currentAbort = null; }
+      runToken += 1;
+      isStreaming = false;
+      currentFile = f;
+      framesPts = [];
+      liveMeta = [];
+      finalData = null;
+      startedPlaybackForRun = false;
+      fileNameEl.textContent = f.name;
+      uploadEmpty.classList.add("hidden");
+      uploadHud.classList.remove("hidden");
+      uploadVideo.src = URL.createObjectURL(f);
+      progressWrap.classList.add("hidden");
+      clearUploadVisuals();
+      uploadStatus.className = "status-note";
+      uploadStatus.textContent = `Loaded ${f.name} — click Run to analyze and play at 1× speed.`;
+      resultHeadline.innerHTML = `Loaded <strong>${f.name}</strong> — click <strong>Run</strong>`;
+    };
+
+    async function startAnalysis() {
+      if (!currentFile) {
+        resultHeadline.innerHTML = "Please upload a video first.";
+        return;
+      }
+      if (currentAbort) { currentAbort.abort(); currentAbort = null; }
+      const token = ++runToken;
+      const sid = makeSessionId("vid");
+      currentSessionId = sid;
+      framesPts = [];
+      liveMeta = [];
+      finalData = null;
+      isStreaming = true;
+      startedPlaybackForRun = false;
+      currentAbort = new AbortController();
+
+      // Decoupled playback: start playing IMMEDIATELY at 1x speed (NEVER wait for AI!)
+      uploadVideo.currentTime = 0;
+      uploadVideo.playbackRate = 1.0;
+      startedPlaybackForRun = true;
+      uploadVideo.play().catch(() => {});
+      clearUploadVisuals();
+      progressWrap.classList.remove("hidden");
+      runBtn.disabled = true;
+      runBtn.textContent = "Analyzing...";
+      uploadStatus.className = "status-note warn";
+      uploadStatus.textContent = "Playing at 1× speed — background AI analysis running...";
+      resultHeadline.innerHTML = "Playing live at <strong>1× speed</strong> — syncing AI results in background...";
+
+      const fd = new FormData();
+      fd.append("session_id", sid);
+      fd.append("model_quality", uploadQuality);
+      fd.append("conf_threshold", String(Number(uploadConfSlider.value) / 100));
+      fd.append("selected_exercise", selectedExerciseBox.value || "");
+      fd.append("video", currentFile);
+
+      try {
+        const res = await fetch("/api/analyze_stream", { method: "POST", body: fd, signal: currentAbort.signal });
+        if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (token !== runToken) return;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const msg = JSON.parse(line);
+            if (msg.type === "meta") {
+              videoFps = msg.fps || 24.0;
+              totalExpectedFrames = msg.total_frames || 0;
+            } else if (msg.type === "frames") {
+              for (const fr of msg.frames) {
+                framesPts[fr.i] = fr.pts;
+                liveMeta[fr.i] = { lbl: fr.lbl, conf: fr.conf, reps: fr.reps, hold: fr.hold, ok: !!fr.ok };
+              }
+              const pct = totalExpectedFrames > 0 ? Math.min(100, (msg.analyzed / totalExpectedFrames) * 100) : 0;
+              progressFill.style.width = `${pct.toFixed(1)}%`;
+              uploadStatus.textContent = `Analyzed ${msg.analyzed} / ${msg.total_frames} frames (${msg.proc_fps} FPS)...`;
+            } else if (msg.type === "final") {
+              isStreaming = false;
+              finalData = msg;
+              videoFps = msg.fps || videoFps;
+              progressFill.style.width = "100%";
+              uploadStatus.className = "status-note ok";
+              uploadStatus.textContent = `Done! All ${msg.total_frames} frames synced — hit Play / Replay anytime at smooth 1× speed.`;
+              resultHeadline.innerHTML =
+                `Primary Exercise: <strong>${msg.primary_exercise}</strong> (${msg.primary_conf}%)` +
+                `<span class="subline"><strong>Total Reps Counted:</strong> <code>${msg.total_reps}</code> &nbsp;|&nbsp; <strong>Exercises Detected in Video:</strong> <code>${msg.unique_exercises}</code></span>`;
+              renderTimeline(msg.timeline);
+              statsOutput.innerHTML = renderMarkdownSimple(msg.details_md);
+              statsBlock.classList.remove("hidden");
+
+              if (!startedPlaybackForRun) {
+                startedPlaybackForRun = true;
+                uploadVideo.currentTime = 0;
+                uploadVideo.play().catch(() => {});
+              } else if (uploadVideo.paused && !uploadVideo.ended) {
+                uploadVideo.play().catch(() => {});
+              }
+
+              // Background H.264 MP4 export (zero re-upload!)
+              mp4Card.classList.remove("hidden");
+              mp4Status.className = "status-note warn";
+              mp4Status.textContent = "Encoding downloadable H.264 MP4 (works on phone & WhatsApp)...";
+              mp4DownloadLink.classList.add("hidden");
+              fetch("/api/render_mp4", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ session_id: sid }),
+              })
+                .then((r) => r.json())
+                .then((mp4) => {
+                  if (token !== runToken || !mp4.video_url) return;
+                  mp4Output.src = mp4.video_url;
+                  mp4DownloadLink.href = mp4.video_url;
+                  mp4DownloadLink.classList.remove("hidden");
+                  mp4Status.className = "status-note ok";
+                  mp4Status.textContent = "H.264 MP4 ready — plays on browser, Android, iPhone & WhatsApp";
+                })
+                .catch(() => {
+                  if (token !== runToken) return;
+                  mp4Status.className = "status-note warn";
+                  mp4Status.textContent = "MP4 encoding failed (live playback & report above are complete).";
+                });
+            } else if (msg.type === "error") {
+              throw new Error(msg.message);
+            }
+          }
+        }
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        isStreaming = false;
+        uploadStatus.className = "status-note warn";
+        uploadStatus.textContent = `Error: ${err.message || err}`;
+        resultHeadline.innerHTML = `Error: <code>${err.message || err}</code>`;
+      } finally {
+        if (token === runToken) {
+          isStreaming = false;
+          runBtn.disabled = false;
+          runBtn.textContent = "Run";
+        }
+      }
+    }
+
+    runBtn.onclick = startAnalysis;
+
+    // If user clicks native Play on a freshly loaded video before clicking Run, start analysis
+    uploadVideo.addEventListener("play", () => {
+      if (currentFile && framesPts.length === 0 && !isStreaming && !finalData) {
+        startAnalysis();
+      }
+    });
+
+    // ------------------------------------------------------------------ //
+    // TAB 2: Live Webcam (Browser MediaPipe on resized 480px canvas)
+    // ------------------------------------------------------------------ //
+    const MODEL_URLS = {
+      lite: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
+      full: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task",
+      heavy: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task",
+    };
+
+    const webcamDrawer = new DrawingUtils(webcamCtx);
+    const procCanvas = document.createElement("canvas");
+    const procCtx = procCanvas.getContext("2d");
+    let visionFileset = null;
+    let webcamLandmarker = null;
+    let loadedWebcamQuality = null;
+    let webcamStream = null;
+    let webcamRunning = false;
+    let webcamSessionId = makeSessionId("cam");
+    let webcamPendingFrames = [];
+    let webcamInFlight = false;
+    let webcamStartMs = 0;
+    let lastWebcamTsMs = -1;
+
+    async function ensureWebcamLandmarker(quality) {
+      if (webcamLandmarker && loadedWebcamQuality === quality) return webcamLandmarker;
+      webcamStatus.innerHTML = `Loading MediaPipe (${quality.toUpperCase()}) for webcam...`;
+      if (!visionFileset) {
+        visionFileset = await FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+        );
+      }
+      if (webcamLandmarker) { webcamLandmarker.close(); webcamLandmarker = null; }
+      try {
+        webcamLandmarker = await PoseLandmarker.createFromOptions(visionFileset, {
+          baseOptions: { modelAssetPath: MODEL_URLS[quality], delegate: "GPU" },
+          runningMode: "VIDEO", numPoses: 1,
+        });
+      } catch (_e) {
+        webcamLandmarker = await PoseLandmarker.createFromOptions(visionFileset, {
+          baseOptions: { modelAssetPath: MODEL_URLS[quality], delegate: "CPU" },
+          runningMode: "VIDEO", numPoses: 1,
+        });
+      }
+      loadedWebcamQuality = quality;
+      return webcamLandmarker;
+    }
+
+    function flattenWorld(lms) {
+      const out = new Array(lms.length * 4);
+      for (let i = 0; i < lms.length; i++) {
+        const lm = lms[i], j = i * 4;
+        out[j] = Math.round(lm.x * 10000) / 10000;
+        out[j + 1] = Math.round(lm.y * 10000) / 10000;
+        out[j + 2] = Math.round(lm.z * 10000) / 10000;
+        out[j + 3] = Math.round((lm.visibility ?? 1.0) * 1000) / 1000;
+      }
+      return out;
+    }
+
+    function stopWebcam() {
+      webcamRunning = false;
+      if (webcamStream) { webcamStream.getTracks().forEach((t) => t.stop()); webcamStream = null; }
+      webcamVideo.srcObject = null;
+      webcamCtx.clearRect(0, 0, webcamCanvas.width, webcamCanvas.height);
+      webcamHud.classList.add("hidden");
+      webcamEmpty.classList.remove("hidden");
+      startWebcamBtn.disabled = false;
+      stopWebcamBtn.disabled = true;
+      webcamStatus.innerHTML = "Webcam stopped. Click <strong>Start Webcam</strong> to start again.";
+    }
+
+    startWebcamBtn.onclick = async () => {
+      try {
+        await ensureWebcamLandmarker(webcamQuality);
+        webcamSessionId = makeSessionId("cam");
+        webcamPendingFrames = [];
+        webcamInFlight = false;
+        await fetch("/api/reset", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: webcamSessionId }),
+        });
+        webcamStream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" }, audio: false,
+        });
+        webcamVideo.srcObject = webcamStream;
+        await webcamVideo.play();
+        webcamStartMs = performance.now();
+        webcamRunning = true;
+        webcamEmpty.classList.add("hidden");
+        webcamHud.classList.remove("hidden");
+        webcamHudEx.textContent = "Detecting...";
+        webcamHudReps.textContent = "Reps: 0";
+        startWebcamBtn.disabled = true;
+        stopWebcamBtn.disabled = false;
+        webcamStatus.innerHTML = "Webcam Live — perform any of the 22 exercises!";
+        requestAnimationFrame(webcamLoop);
+      } catch (err) {
+        webcamStatus.innerHTML = `Could not open webcam: <code>${err.message || err}</code>`;
+      }
+    };
+    stopWebcamBtn.onclick = stopWebcam;
+
+    async function flushWebcamStep() {
+      if (webcamInFlight || webcamPendingFrames.length < 3) return;
+      webcamInFlight = true;
+      const batch = webcamPendingFrames.splice(0, webcamPendingFrames.length);
+      try {
+        const res = await fetch("/api/stream_step", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: webcamSessionId, frames: batch,
+            conf_threshold: Number(webcamConfSlider.value) / 100, video_fps: 30,
+          }),
+        });
+        if (!res.ok || !webcamRunning) return;
+        const data = await res.json();
+        const repTxt = data.hold_seconds > 0 ? `Hold: ${data.hold_seconds.toFixed(1)}s` : `Reps: ${data.reps}`;
+        webcamHudEx.textContent = data.window_ready ? `${data.hud_label} (${data.hud_conf}%)` : "Detecting...";
+        webcamHudReps.textContent = repTxt;
+        webcamStatus.innerHTML = `Webcam Live: <strong>${data.hud_label}</strong> (${data.hud_conf}%) &nbsp;|&nbsp; <strong>${repTxt}</strong>`;
+      } catch (err) {
+        console.error(err);
+      } finally {
+        webcamInFlight = false;
+      }
+    }
+
+    let lastWebcamVidTime = -1;
+    function webcamLoop() {
+      if (!webcamRunning) return;
+      if (webcamLandmarker && webcamVideo.readyState >= 2 && webcamVideo.currentTime !== lastWebcamVidTime) {
+        lastWebcamVidTime = webcamVideo.currentTime;
+        const vw = webcamVideo.videoWidth || 640;
+        const vh = webcamVideo.videoHeight || 480;
+        const pw = Math.min(480, vw);
+        const ph = Math.max(1, Math.round(vh * (pw / vw)));
+        if (procCanvas.width !== pw || procCanvas.height !== ph) { procCanvas.width = pw; procCanvas.height = ph; }
+        procCtx.drawImage(webcamVideo, 0, 0, pw, ph);
+
+        const ts = Math.floor(performance.now());
+        lastWebcamTsMs = ts <= lastWebcamTsMs ? lastWebcamTsMs + 1 : ts;
+        const result = webcamLandmarker.detectForVideo(procCanvas, lastWebcamTsMs);
+
+        if (webcamCanvas.width !== vw || webcamCanvas.height !== vh) { webcamCanvas.width = vw; webcamCanvas.height = vh; }
+        webcamCtx.clearRect(0, 0, vw, vh);
+        if (result.landmarks && result.landmarks.length > 0) {
+          webcamDrawer.drawConnectors(result.landmarks[0], PoseLandmarker.POSE_CONNECTIONS, { color: "#50e68c", lineWidth: 2.5 });
+          webcamDrawer.drawLandmarks(result.landmarks[0], { color: "#ffffff", fillColor: "#00b4ff", radius: 2.5 });
+        }
+        if (result.worldLandmarks && result.worldLandmarks.length > 0) {
+          webcamPendingFrames.push({ t: (performance.now() - webcamStartMs) / 1000.0, world: flattenWorld(result.worldLandmarks[0]), has_pose: true });
+          flushWebcamStep();
+        }
+      }
+      requestAnimationFrame(webcamLoop);
+    }
+  </script>
+</body>
+</html>

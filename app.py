@@ -437,7 +437,7 @@ def predict_video(
         yield None, "Please upload a video first.", {}, [], "No video provided."
         return
 
-    complexity = 2 if "Heavy" in model_quality else 1
+    complexity = 2 if "Heavy" in model_quality else (0 if "Lite" in model_quality else 1)
     conf_threshold = float(conf_threshold_pct) / 100.0
     model, feat_dim = load_model()
 
@@ -551,7 +551,7 @@ def stream_video(video_path: str, model_quality: str, conf_threshold_pct: float)
     from collections import deque
     from src.data.extractor import _ensure_task_model
 
-    complexity = 2 if "Heavy" in model_quality else 1
+    complexity = 2 if "Heavy" in model_quality else (0 if "Lite" in model_quality else 1)
     conf_threshold = float(conf_threshold_pct) / 100.0
     model, _ = load_model()
     norm_path = PROJECT_ROOT / "artifacts" / "reference" / "seed42" / "normalization_mix_v2.npz"
@@ -706,7 +706,7 @@ def stream_webcam(model_quality: str, conf_threshold_pct: float, max_seconds: fl
     from collections import deque
     from src.data.extractor import _ensure_task_model
 
-    complexity = 2 if "Heavy" in model_quality else 1
+    complexity = 2 if "Heavy" in model_quality else (0 if "Lite" in model_quality else 1)
     conf_threshold = float(conf_threshold_pct) / 100.0
     model, _ = load_model()
     norm_path = PROJECT_ROOT / "artifacts" / "reference" / "seed42" / "normalization_mix_v2.npz"
@@ -879,7 +879,7 @@ def run_combined(
     from mediapipe.tasks.python import vision as mp_vision
     from src.data.extractor import _ensure_task_model, _interpolate_missing_coords
 
-    complexity = 2 if "Heavy" in model_quality else 1
+    complexity = 2 if "Heavy" in model_quality else (0 if "Lite" in model_quality else 1)
     conf_threshold = float(conf_threshold_pct) / 100.0
     model, feat_dim = load_model()
     norm_path = PROJECT_ROOT / "artifacts" / "reference" / "seed42" / "normalization_mix_v2.npz"
@@ -1149,7 +1149,7 @@ def build_ui() -> gr.Blocks:
                     with gr.Column(scale=1):
                         video_input = gr.Video(label="Upload Workout Video (.mp4 / .mov / .avi)")
                         quality_radio = gr.Radio(
-                            choices=["Fast (MediaPipe Full)", "Best Accuracy (MediaPipe Heavy)"],
+                            choices=["Ultra Fast (MediaPipe Lite)", "Fast (MediaPipe Full)", "Best Accuracy (MediaPipe Heavy)"],
                             value="Fast (MediaPipe Full)",
                             label="Pose Detection Quality",
                         )
@@ -1183,7 +1183,7 @@ def build_ui() -> gr.Blocks:
                 with gr.Row():
                     with gr.Column(scale=1):
                         w_quality = gr.Radio(
-                            choices=["Fast (MediaPipe Full)", "Best Accuracy (MediaPipe Heavy)"],
+                            choices=["Ultra Fast (MediaPipe Lite)", "Fast (MediaPipe Full)", "Best Accuracy (MediaPipe Heavy)"],
                             value="Fast (MediaPipe Full)",
                             label="Pose Detection Quality",
                         )
