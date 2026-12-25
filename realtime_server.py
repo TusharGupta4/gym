@@ -482,6 +482,19 @@ class IncrementalRepCounter:
         self.median_buf: Deque[float] = deque(maxlen=3)
         self.left_hist: Deque[Tuple[float, float]] = deque(maxlen=8)
         self.right_hist: Deque[Tuple[float, float]] = deque(maxlen=8)
+        # Biomechanics & telemetry state
+        self.prev_ang: Optional[float] = None
+        self.prev_t: Optional[float] = None
+        self.ang_vel: float = 0.0
+        self.phase: str = "start"
+        self.raise_start_t: Optional[float] = None
+        self.peak_start_t: Optional[float] = None
+        self.lower_start_t: Optional[float] = None
+        self.cur_peak_deg: float = 0.0
+        self.cur_peak_vel: float = 0.0
+        self.hold_start_t: Optional[float] = None
+        self.rep_scores: List[Dict[str, object]] = []
+        self.last_metrics: Dict[str, object] = {}
 
     @staticmethod
     def _pt(row: List[float], idx: int) -> Tuple[np.ndarray, float]:
@@ -532,7 +545,33 @@ class IncrementalRepCounter:
 
     def update(self, exercise_label: str, row: List[float], t_sec: float) -> int:
         norm = exercise_label.strip().lower().replace("_", " ")
-        if norm in ("uncertain", "unknown", "", "plank"):
+        if norm in ("uncertain", "unknown", ""):
+            return self.reps
+
+        if norm == "plank":
+            if self.exercise != "plank":
+                self.exercise = "plank"
+                self.hold_start_t = t_sec
+            hold_s = round(max(0.0, t_sec - (self.hold_start_t or t_sec)), 1)
+            l_align = self._ang(self._pt(row, self.L_SH)[0], self._pt(row, self.L_HP)[0], self._pt(row, self.L_AN)[0])
+            r_align = self._ang(self._pt(row, self.R_SH)[0], self._pt(row, self.R_HP)[0], self._pt(row, self.R_AN)[0])
+            align = 0.5 * (l_align + r_align)
+            l_el = self._ang(self._pt(row, self.L_SH)[0], self._pt(row, self.L_EL)[0], self._pt(row, self.L_WR)[0])
+            r_el = self._ang(self._pt(row, self.R_SH)[0], self._pt(row, self.R_EL)[0], self._pt(row, self.R_WR)[0])
+            score = max(40, min(100, int(100 - max(0.0, 168.0 - align) * 1.5)))
+            self.last_metrics = {
+                "exercise": "plank",
+                "phase": "hold",
+                "angle": round(align, 1),
+                "vel": 0.0,
+                "l_sh": round(l_align, 1),
+                "r_sh": round(r_align, 1),
+                "l_el": round(l_el, 1),
+                "r_el": round(r_el, 1),
+                "hold_s": hold_s,
+                "sym_diff": round(abs(l_align - r_align), 1),
+                "rep_scores": [{"rep": 1, "score": score, "peak_deg": round(align, 1), "raise_s": hold_s, "lower_s": 0.0, "sym_diff": round(abs(l_align - r_align), 1)}],
+            }
             return self.reps
 
         if norm != self.exercise:
@@ -544,11 +583,29 @@ class IncrementalRepCounter:
             self.left_hist.clear()
             self.right_hist.clear()
 
-        if norm in ("squat", "leg extension"):
+        if norm == "chest fly machine":
+            l_wr, _ = self._pt(row, self.L_WR)
+            r_wr, _ = self._pt(row, self.R_WR)
+            l_sh, _ = self._pt(row, self.L_SH)
+            r_sh, _ = self._pt(row, self.R_SH)
+            sh_w = max(abs(float(l_sh[0] - r_sh[0])), 0.15)
+            wrist_dist = float(np.linalg.norm(l_wr[:2] - r_wr[:2]))
+            raw_ang = min(180.0, 120.0 * (wrist_dist / sh_w))
+        elif norm == "russian twist":
+            l_hp, _ = self._pt(row, self.L_HP)
+            r_hp, _ = self._pt(row, self.R_HP)
+            l_wr, _ = self._pt(row, self.L_WR)
+            r_wr, _ = self._pt(row, self.R_WR)
+            l_sh, _ = self._pt(row, self.L_SH)
+            r_sh, _ = self._pt(row, self.R_SH)
+            sh_w = max(abs(float(l_sh[0] - r_sh[0])), 0.15)
+            twist_dx = 0.5 * (float(l_wr[0] + r_wr[0]) - float(l_hp[0] + r_hp[0]))
+            raw_ang = max(0.0, min(180.0, 90.0 + 60.0 * (twist_dx / sh_w)))
+        elif norm in ("squat", "leg extension"):
             raw_ang = self._extract_bilateral(row, (self.L_HP, self.L_KN, self.L_AN), (self.R_HP, self.R_KN, self.R_AN))
         elif norm in ("deadlift", "romanian deadlift", "hip thrust", "leg raises"):
             raw_ang = self._extract_bilateral(row, (self.L_SH, self.L_HP, self.L_KN), (self.R_SH, self.R_HP, self.R_KN))
-        elif norm in ("lateral raise", "shoulder press"):
+        elif norm == "lateral raise":
             raw_ang = self._extract_bilateral(row, (self.L_HP, self.L_SH, self.L_EL), (self.R_HP, self.R_SH, self.R_EL))
         else:
             raw_ang = self._extract_bilateral(row, (self.L_SH, self.L_EL, self.L_WR), (self.R_SH, self.R_EL, self.R_WR))
@@ -564,19 +621,123 @@ class IncrementalRepCounter:
             self.max_ang = sig
 
         rng = self.max_ang - self.min_ang
-        if rng < 35.0:
+        min_rng = 15.0 if norm == "russian twist" else (22.0 if norm == "hip thrust" else 35.0)
+        if rng < min_rng:
             return self.reps
 
         low_thr = self.min_ang + 0.35 * rng
         high_thr = self.min_ang + 0.65 * rng
+        min_gap = 0.25 if norm == "russian twist" else 0.8
 
         if sig <= low_thr:
+            if norm == "russian twist" and self.state == "unknown":
+                if (t_sec - self.last_rep_t) >= min_gap:
+                    self.reps += 1
+                    self.last_rep_t = t_sec
+            if self.state == "UP" and self.lower_start_t is not None:
+                lower_s = max(0.1, round(t_sec - self.lower_start_t, 2))
+                if self.rep_scores:
+                    self.rep_scores[-1]["lower_s"] = lower_s
             self.state = "DOWN"
+            self.phase = "start"
+            self.raise_start_t = None
+            self.peak_start_t = None
+            self.lower_start_t = None
+            self.cur_peak_deg = ang
+            self.cur_peak_vel = 0.0
         elif sig >= high_thr and self.state in ("DOWN", "unknown"):
-            if (t_sec - self.last_rep_t) >= 0.8:
+            if (t_sec - self.last_rep_t) >= min_gap:
                 self.reps += 1
+                raise_s = round(t_sec - self.raise_start_t, 2) if self.raise_start_t is not None else 0.8
                 self.last_rep_t = t_sec
+                # Compute form score (0-100) for Lateral Raise
+                l_sh = self._ang(self._pt(row, self.L_HP)[0], self._pt(row, self.L_SH)[0], self._pt(row, self.L_EL)[0])
+                r_sh = self._ang(self._pt(row, self.R_HP)[0], self._pt(row, self.R_SH)[0], self._pt(row, self.R_EL)[0])
+                sym_diff = abs(l_sh - r_sh)
+                score = 100
+                if norm == "hip thrust":
+                    if self.cur_peak_deg < 160:
+                        score -= min(20, int((160 - self.cur_peak_deg) * 0.8))
+                else:
+                    if self.cur_peak_deg < 75:
+                        score -= min(20, int((75 - self.cur_peak_deg) * 0.8))
+                if sym_diff > 12:
+                    score -= min(15, int((sym_diff - 12) * 0.8))
+                if raise_s < 0.5:
+                    score -= 10
+                score = max(40, min(100, score))
+                self.rep_scores.append({
+                    "rep": self.reps,
+                    "score": score,
+                    "peak_deg": round(self.cur_peak_deg, 1),
+                    "raise_s": raise_s,
+                    "lower_s": 0.0,
+                    "hold_s": 0.0,
+                    "sym_diff": round(sym_diff, 1),
+                    "peak_vel": round(self.cur_peak_vel, 1),
+                })
+                if len(self.rep_scores) > 6:
+                    self.rep_scores.pop(0)
             self.state = "UP"
+            self.phase = "peak"
+            self.peak_start_t = t_sec
+        else:
+            if self.state == "DOWN":
+                self.phase = "raise"
+                if self.raise_start_t is None:
+                    self.raise_start_t = t_sec
+            elif self.state == "UP":
+                self.phase = "lower"
+                if self.lower_start_t is None:
+                    self.lower_start_t = t_sec
+
+        # Update live velocity & joint angles
+        if self.prev_ang is not None and self.prev_t is not None and t_sec > self.prev_t:
+            self.ang_vel = (ang - self.prev_ang) / (t_sec - self.prev_t)
+        else:
+            self.ang_vel = 0.0
+        self.prev_ang = ang
+        self.prev_t = t_sec
+        if ang > self.cur_peak_deg:
+            self.cur_peak_deg = ang
+        if abs(self.ang_vel) > self.cur_peak_vel:
+            self.cur_peak_vel = abs(self.ang_vel)
+
+        l_sh_ang = self._ang(self._pt(row, self.L_HP)[0], self._pt(row, self.L_SH)[0], self._pt(row, self.L_EL)[0])
+        r_sh_ang = self._ang(self._pt(row, self.R_HP)[0], self._pt(row, self.R_SH)[0], self._pt(row, self.R_EL)[0])
+        l_el_ang = self._ang(self._pt(row, self.L_SH)[0], self._pt(row, self.L_EL)[0], self._pt(row, self.L_WR)[0])
+        r_el_ang = self._ang(self._pt(row, self.R_SH)[0], self._pt(row, self.R_EL)[0], self._pt(row, self.R_WR)[0])
+        if norm == "hip thrust":
+            l_hp = self._ang(self._pt(row, self.L_SH)[0], self._pt(row, self.L_HP)[0], self._pt(row, self.L_KN)[0])
+            r_hp = self._ang(self._pt(row, self.R_SH)[0], self._pt(row, self.R_HP)[0], self._pt(row, self.R_KN)[0])
+            l_kn = self._ang(self._pt(row, self.L_HP)[0], self._pt(row, self.L_KN)[0], self._pt(row, self.L_AN)[0])
+            r_kn = self._ang(self._pt(row, self.R_HP)[0], self._pt(row, self.R_KN)[0], self._pt(row, self.R_AN)[0])
+            self.last_metrics = {
+                "exercise": norm,
+                "phase": self.phase,
+                "angle": round(ang, 1),
+                "vel": round(self.ang_vel, 1),
+                "l_sh": round(l_hp, 1),
+                "r_sh": round(r_hp, 1),
+                "l_el": round(l_kn, 1),
+                "r_kn": round(r_kn, 1),
+                "r_el": round(r_kn, 1),
+                "sym_diff": round(abs(l_hp - r_hp), 1),
+                "rep_scores": self.rep_scores,
+            }
+        else:
+            self.last_metrics = {
+                "exercise": norm,
+                "phase": self.phase,
+                "angle": round(ang, 1),
+                "vel": round(self.ang_vel, 1),
+                "l_sh": round(l_sh_ang, 1),
+                "r_sh": round(r_sh_ang, 1),
+                "l_el": round(l_el_ang, 1),
+                "r_el": round(r_el_ang, 1),
+                "sym_diff": round(abs(l_sh_ang - r_sh_ang), 1),
+                "rep_scores": self.rep_scores,
+            }
 
         return self.reps
 
@@ -588,6 +749,7 @@ async def ws_pose(websocket: WebSocket):
     world_buf: Deque[List[float]] = deque(maxlen=SEQ_LEN)
     seg_world_rows: List[Tuple[List[float], float]] = []
     was_confirmed = False
+    selected_ex = ""
     rep_counter = IncrementalRepCounter()
     tracker = StableExerciseTracker(
         conf_thr=DEFAULT_CONF_THRESHOLD,
@@ -620,6 +782,7 @@ async def ws_pose(websocket: WebSocket):
             msg = await websocket.receive_json()
             if msg.get("type") == "reset" or msg.get("reset"):
                 _reset_state()
+                selected_ex = str(msg.get("selected_exercise") or "").strip()
                 await websocket.send_json({"type": "reset", "ok": True})
                 continue
 
@@ -656,26 +819,36 @@ async def ws_pose(websocket: WebSocket):
             hold = not tracker.confirmed
             ok = False
 
+            if len(world_buf) < SEQ_LEN and selected_ex:
+                rep_counter.update(selected_ex, row, t_sec)
+
             if len(world_buf) == SEQ_LEN:
                 probs = _run_model_probs(list(world_buf))
                 switched = tracker.update(probs, t_sec, seg_len=len(seg_world_rows) - 1)
-                lbl = format_exercise_name(tracker.cur_raw) if tracker.cur_raw else "Uncertain"
+                lbl = selected_ex if selected_ex else (format_exercise_name(tracker.cur_raw) if tracker.cur_raw else "Uncertain")
                 conf = float(tracker.cur_conf)
                 hold = not tracker.confirmed
                 ok = lbl != "Uncertain"
-                if switched:
-                    seg_world_rows = seg_world_rows[tracker.last_switch_seg_idx :]
+                if switched and not selected_ex:
+                    # If an early misclassification (e.g. Decline Bench Press -> Hip Thrust)
+                    # happened within the first 6s, replay from frame 0 so Rep 1 isn't lost.
+                    if t_sec > 6.0:
+                        seg_world_rows = seg_world_rows[tracker.last_switch_seg_idx :]
                     rep_counter.reset()
                     if ok:
                         for r, ts in seg_world_rows:
                             rep_counter.update(lbl, r, ts)
-                elif not was_confirmed and tracker.confirmed:
-                    rep_counter.reset()
-                    if ok:
+                elif not was_confirmed and tracker.confirmed and not selected_ex:
+                    lbl_norm = lbl.strip().lower().replace("_", " ")
+                    if ok and rep_counter.exercise != lbl_norm:
+                        rep_counter.reset()
                         for r, ts in seg_world_rows:
                             rep_counter.update(lbl, r, ts)
-                elif tracker.confirmed and ok:
-                    rep_counter.update(lbl, row, t_sec)
+                    elif ok:
+                        rep_counter.update(lbl, row, t_sec)
+                elif ok or selected_ex:
+                    rep_ex = selected_ex or lbl
+                    rep_counter.update(rep_ex, row, t_sec)
                 was_confirmed = tracker.confirmed
 
             await websocket.send_json({
@@ -685,6 +858,7 @@ async def ws_pose(websocket: WebSocket):
                 "hold": bool(hold),
                 "ok": bool(ok),
                 "t_sec": round(t_sec, 3),
+                "metrics": rep_counter.last_metrics,
             })
     except WebSocketDisconnect:
         return
